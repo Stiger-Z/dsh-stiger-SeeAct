@@ -1,0 +1,1365 @@
+// dsh-stiger-SeeAct — browser half.
+//
+// 只做一件事：插件详情页的「版本」卡（plugins.detail.section）。
+// 宿主自带的「版本」卡只对**注册表安装**的组合包渲染（按 updatable 判定），本包是 `link:`
+// 依赖，那块永远不会出现；`pluginManager.listVersions()` 对 link:/path 包直接拒绝，
+// 包也没发布到 npm —— 所以数据面自己实现：src/version-check.js 在宿主侧挂两条只服务
+// 本机的 HTTP 路由，这里用相对 fetch 调它们（浏览器半侧拿不到 host.call）。
+//
+//   GET  /dsh-stiger-SeeAct/version/check    只读：比版本
+//   POST /dsh-stiger-SeeAct/version/update   git pull --ff-only，成功要重启才换进当前会话
+//
+// 约束：不引第三方依赖，只用宿主提供的 require("react") / require("react-dom")；
+// 样式走 --dsw-* 主题变量（明暗自动跟随）。固定浮层必须 portal 到 document.body（槽位文档原话：
+// 宿主的 docked composer 会裁掉就地渲染的浮层）。
+
+window.__ModuleLoader__.load({
+	id: 'dsh-stiger-SeeAct',
+	factory: (require) => {
+		const module = { exports: {} };
+		const exports = module.exports;
+
+		const react = require('react');
+		const h = react.createElement;
+		const { useState, useEffect, useMemo, useRef } = react;
+		// portal 只在宿主真给了 react-dom 时才用；拿不到就退回就地渲染（自检的假 loader 就走这条）。
+		const createPortal = (() => {
+			try {
+				const reactDom = require('react-dom');
+				return reactDom !== null && typeof reactDom.createPortal === 'function' ? reactDom.createPortal : null;
+			} catch {
+				return null;
+			}
+		})();
+
+		const inject = ['slots'];
+		const PKG = 'dsh-stiger-SeeAct';
+
+		// ------------------------------------------------------------------
+		// 样式（全部走主题变量；固定数值只是排版）
+		// ------------------------------------------------------------------
+		const BRAND = 'var(--dsw-alias-brand-primary, #4f7cff)';
+		// 深色主题里 brand-primary 是近白色（宿主的「添加插件」主按钮就是白底深字），
+		// 所以落在品牌底色上的文字/圆点必须用 bg-base 反色，不能写死 #fff，否则白底白字。
+		const ON_BRAND = 'var(--dsw-alias-bg-base, #ffffff)';
+		const LABEL = 'var(--dsw-alias-label-primary, inherit)';
+		const MUTED = 'var(--dsw-alias-label-secondary, inherit)';
+		const LINE = 'var(--dsw-alias-border-l1, #8883)';
+		const LINE_STRONG = 'var(--dsw-alias-border-l2, #8886)';
+		const SURFACE = 'var(--dsw-alias-bg-layer-1, transparent)';
+		const SURFACE_2 = 'var(--dsw-alias-bg-layer-2, transparent)';
+		const OK = 'var(--dsw-alias-state-success-primary, #22c55e)';
+		const IDLE = 'var(--dsw-alias-state-idle-primary, #94a3b8)';
+		const WARN = 'var(--dsw-alias-state-warn-primary, #d97706)';
+		const ERR = 'var(--dsw-alias-state-error-primary, #dc2626)';
+
+		// ------------------------------------------------------------------
+		// 插件页「版本」卡（plugins.detail.section）
+		// ------------------------------------------------------------------
+		// 宿主自带那块「版本」卡只对**注册表安装**的组合包渲染（宿主按 updatable 判定），
+		// 本包是 link: 依赖，永远不会出现 ⇒ 自己补一块，数据面是同包的宿主半侧
+		// （lib/version-check.js 挂的两条本机路由，路径必须逐字一致）。
+		const VERSION_API = '/dsh-stiger-SeeAct/version';
+		const VERSION_CELL_ID = `${PKG}-version`;
+
+		const pad2 = (value) => String(value).padStart(2, '0');
+
+		/** 本地 24 小时制 HH:MM（与宿主那句「上次检查于 16:01」同格式）。 */
+		const formatClock = (timestamp) => {
+			const date = new Date(typeof timestamp === 'number' && Number.isFinite(timestamp) ? timestamp : Date.now());
+			return `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+		};
+
+		/** 失败原因的中文短句（宿主返回的 problem 码 → 人话）。 */
+		const PROBLEM_TEXT = {
+			forbidden: '只允许本机访问',
+			offline: '连不上本机服务',
+			'route-missing': '宿主没有挂上版本路由',
+			'no-git': '宿主进程找不到 git',
+			'not-a-repo': '插件目录不是 git 仓库',
+			'no-repo': '没有配置安装源',
+			'no-tags': '安装源还没有版本 tag',
+			'no-manifest': '安装源读不到版本清单',
+			'no-package': '读不到插件版本',
+			auth: '无法连接安装源（鉴权失败）',
+			network: '无法连接安装源',
+			timeout: '连接安装源超时',
+			dirty: '本地有未提交改动，不能快进',
+			diverged: '本地分支和远端已分叉',
+			'no-upstream': '当前分支没有跟踪上游',
+			unknown: '无法检查更新',
+		};
+
+		/** 截断一行动态文本（git 的英文报错可能很长）。 */
+		const clip = (text, limit = 90) => {
+			const value = typeof text === 'string' ? text.trim() : '';
+			return value.length <= limit ? value : `${value.slice(0, limit - 1)}…`;
+		};
+
+		/** 一次检查/更新的失败文案：短句优先，细节只在能提供信息时补在括号里。 */
+		const failureText = (payload) => {
+			const source = payload && typeof payload === 'object' ? payload : {};
+			const base = PROBLEM_TEXT[source.problem] === undefined ? '无法检查更新' : PROBLEM_TEXT[source.problem];
+			const detail = clip(source.message);
+			if (detail.length === 0 || detail === base) return base;
+			if (source.problem === 'network' || source.problem === 'timeout' || source.problem === 'offline') return base;
+			return `${base}（${detail}）`;
+		};
+
+		/**
+		 * 状态 → 卡片文字（纯函数：自检直接喂各种 payload，不必渲染 React）。
+		 *
+		 * @param {{phase: string, payload?: object}} state - `idle` / `checking` / `ready` / `failed`。
+		 * @param {{installedVersion?: string, busy?: boolean}} [options]
+		 * @returns {{tone: 'idle'|'success'|'warn'|'error', glyph: string, title: string, sub: string, canUpdate: boolean, canRetry: boolean}}
+		 */
+		const describeVersion = (state, options = {}) => {
+			const phase = state && state.phase;
+			const payload = (state && state.payload) || {};
+			if (options.busy) {
+				const target = payload.latest === undefined ? '' : ` v${payload.latest}`;
+				return { tone: 'idle', glyph: '·', title: `正在更新${target}…`, sub: '只做快进（git pull --ff-only），不动本地改动', canUpdate: false, canRetry: false };
+			}
+			if (phase === 'idle' || phase === 'checking') {
+				return { tone: 'idle', glyph: '·', title: '正在检查更新', sub: '连接安装源…', canUpdate: false, canRetry: false };
+			}
+			if (phase === 'failed') {
+				const installed = typeof options.installedVersion === 'string' && options.installedVersion.length > 0 ? `当前 v${options.installedVersion} · ` : '';
+				return { tone: 'error', glyph: '!', title: '无法检查更新', sub: `${installed}${failureText(payload)}`, canUpdate: false, canRetry: true };
+			}
+			const checkedAt = `上次检查于 ${formatClock(payload.checkedAt)}`;
+			if (payload.upToDate === true) {
+				const remoteName = payload.source === 'github-manifest' ? '远端清单' : '远端 tag';
+				const sub = payload.ahead === true ? `本地 v${payload.current} 高于${remoteName} v${payload.latest} · ${checkedAt}` : checkedAt;
+				return { tone: 'success', glyph: '✓', title: '已是最新版本', sub, canUpdate: false, canRetry: false };
+			}
+			// 插件市场/GitHub 装的副本没有 .git，宿主标明不能一键 git pull：藏掉更新按钮，改指插件管理。
+			const canUpdate = payload.canUpdate !== false;
+			const hint = clip(payload.updateHint);
+			return {
+				tone: 'warn',
+				glyph: '↑',
+				title: `可更新到 v${payload.latest}`,
+				sub: canUpdate || hint.length === 0 ? `当前 v${payload.current} · ${checkedAt}` : `当前 v${payload.current} · ${hint}`,
+				canUpdate,
+				canRetry: false,
+			};
+		};
+
+		/** 解析 fetch 响应；非 JSON/非对象一律折成失败 payload。 */
+		const readPayload = async (response) => {
+			let payload = null;
+			try {
+				payload = await response.json();
+			} catch {
+				payload = null;
+			}
+			if (payload !== null && typeof payload === 'object') return payload;
+			// 宿主对自己没挂的路径回的是**非 JSON 的 404**（版本路由没挂上时就是这样）。
+			// 单列一个 problem：卡片才能说清「是路由没挂上」而不是笼统的「无法检查更新（HTTP 404）」。
+			const problem = response.status === 403 ? 'forbidden' : response.status === 404 ? 'route-missing' : 'unknown';
+			return { ok: false, problem, message: `HTTP ${response.status}` };
+		};
+
+		/** 检查更新（只读）。fetch 抛错（宿主没起来/路由没挂上）也算失败，不 throw。 */
+		const requestCheck = async () => {
+			try {
+				const response = await fetch(`${VERSION_API}/check`, {
+					method: 'GET',
+					headers: { accept: 'application/json' },
+					cache: 'no-store',
+					credentials: 'same-origin',
+				});
+				return await readPayload(response);
+			} catch (error) {
+				return { ok: false, problem: 'offline', message: error instanceof Error ? error.message : String(error) };
+			}
+		};
+
+		/** 执行更新（POST：宿主跑 git pull --ff-only）。 */
+		const requestUpdate = async () => {
+			try {
+				const response = await fetch(`${VERSION_API}/update`, {
+					method: 'POST',
+					headers: { accept: 'application/json', 'content-type': 'application/json' },
+					body: '{}',
+					cache: 'no-store',
+					credentials: 'same-origin',
+				});
+				return await readPayload(response);
+			} catch (error) {
+				return { ok: false, problem: 'offline', message: error instanceof Error ? error.message : String(error) };
+			}
+		};
+
+		const VERSION_STYLE_TEXT = `
+			.seeact-version-btn:not(:disabled):hover { background: color-mix(in srgb, ${LABEL} 7%, transparent); color: ${LABEL}; }
+			.seeact-version-btn:disabled { opacity: .45; cursor: default; }
+			.seeact-version-btn:focus-visible, .seeact-version-primary:focus-visible { outline: 2px solid ${BRAND}; outline-offset: 2px; }
+			.seeact-version-primary:not(:disabled):hover { filter: brightness(1.06); }
+			.seeact-version-primary:disabled { opacity: .5; cursor: default; }
+		`;
+
+		const VERSION_CSS = {
+			section: { display: 'flex', flexDirection: 'column', gap: 8, padding: '6px 0 2px' },
+			head: { display: 'flex', alignItems: 'center', gap: 8 },
+			title: { margin: 0, fontSize: 13, fontWeight: 600, color: LABEL }, // 2026-12-03：去掉 letterSpacing 0.01em —— 规范只许 0（竖排标签 4px）
+			spacer: { flex: '1 1 auto' },
+			panel: {
+				border: `1px solid ${LINE}`,
+				borderRadius: 12,
+				background: SURFACE,
+				padding: '13px 16px',
+				display: 'flex',
+				flexDirection: 'column',
+				gap: 8,
+			},
+			summary: { display: 'flex', alignItems: 'flex-start', gap: 10 },
+			glyph: {
+				width: 18,
+				height: 18,
+				flex: '0 0 auto',
+				display: 'inline-flex',
+				alignItems: 'center',
+				justifyContent: 'center',
+				borderRadius: 6,
+				fontSize: 11,
+				fontWeight: 700,
+				lineHeight: 1,
+				marginTop: 1,
+			},
+			text: { display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, flex: '1 1 auto' },
+			summaryTitle: { fontSize: 13, fontWeight: 600, color: LABEL }, // 2026-12-03：500 → 600（规范只许 400/600/700）
+			summarySub: { fontSize: 12, lineHeight: 1.55, color: MUTED, wordBreak: 'break-word' },
+			actions: { display: 'flex', alignItems: 'center', gap: 6, flex: '0 0 auto' },
+			button: {
+				display: 'inline-flex',
+				alignItems: 'center',
+				gap: 5,
+				height: 26,
+				padding: '0 8px',
+				border: 'none',
+				borderRadius: 6,
+				background: 'transparent',
+				color: MUTED,
+				fontSize: 12,
+				font: 'inherit',
+				cursor: 'pointer',
+			},
+			primary: {
+				display: 'inline-flex',
+				alignItems: 'center',
+				height: 28,
+				padding: '0 12px',
+				borderRadius: 7,
+				border: `1px solid ${BRAND}`,
+				background: BRAND,
+				color: ON_BRAND,
+				fontSize: 13, // 2026-12-03：12.5 → 13（七档整数，别用半像素档）
+				font: 'inherit',
+				cursor: 'pointer',
+			},
+			noticeOk: { fontSize: 12, lineHeight: 1.6, color: OK },
+			noticeError: { fontSize: 12, lineHeight: 1.6, color: ERR },
+			repo: { fontSize: 12, lineHeight: 1.5, color: MUTED, opacity: 0.85, wordBreak: 'break-all' }, // 11.5 → 12
+		};
+
+		const TONE_STYLE = {
+			idle: { background: `color-mix(in srgb, ${IDLE} 18%, transparent)`, color: IDLE },
+			success: { background: `color-mix(in srgb, ${OK} 18%, transparent)`, color: OK },
+			warn: { background: `color-mix(in srgb, ${WARN} 18%, transparent)`, color: WARN },
+			error: { background: `color-mix(in srgb, ${ERR} 16%, transparent)`, color: ERR },
+		};
+
+		/** 刷新图标（13px，和宿主那颗 ghost 按钮同量级）。 */
+		const RefreshIcon = () =>
+			h(
+				'svg',
+				{
+					width: 13,
+					height: 13,
+					viewBox: '0 0 16 16',
+					fill: 'none',
+					stroke: 'currentColor',
+					strokeWidth: 1.6,
+					strokeLinecap: 'round',
+					strokeLinejoin: 'round',
+					'aria-hidden': 'true',
+					style: { display: 'block' },
+				},
+				h('path', { key: 'arc', d: 'M13.4 8A5.4 5.4 0 1 1 11.7 4.1' }),
+				h('path', { key: 'head', d: 'M13.4 2.6v2.9h-2.9' }),
+			);
+
+		/**
+		 * 「版本」卡本体。
+		 *
+		 * 只在**本包自己的**组合包详情页出现；别的 subject（别人的包、单个组件行、官方插件）
+		 * 一律返回 null —— 槽位约定：没自己的事就别占位置。
+		 */
+		const VersionSection = (props) => {
+			const subject = props && props.subject;
+			const pkg = subject && subject.kind === 'bundle' && subject.pkg ? subject.pkg : null;
+			const installedVersion = pkg && typeof pkg.version === 'string' ? pkg.version : '';
+
+			const [state, setState] = useState({ phase: 'idle' });
+			const [busy, setBusy] = useState(false);
+			const [notice, setNotice] = useState(null);
+			const alive = useRef(true);
+			useEffect(
+				() => () => {
+					alive.current = false;
+				},
+				[],
+			);
+
+			const runCheck = async () => {
+				setState({ phase: 'checking' });
+				const payload = await requestCheck();
+				if (alive.current !== true) return;
+				setState(payload.ok === true ? { phase: 'ready', payload } : { phase: 'failed', payload });
+			};
+
+			// 打开页面自动检查一次（与宿主那张卡的行为一致），之后只有点按钮才再查。
+			useEffect(() => {
+				runCheck();
+			}, []);
+
+			if (pkg === null || pkg.name !== PKG) return null;
+
+			const view = describeVersion(state, { installedVersion, busy });
+			const payload = state.payload || null;
+
+			const runUpdate = async () => {
+				setBusy(true);
+				setNotice(null);
+				const result = await requestUpdate();
+				if (alive.current !== true) return;
+				setBusy(false);
+				if (result.ok === true) {
+					setNotice({
+						kind: 'ok',
+						text:
+							result.unchanged === true
+								? '源码没有变化（已是最新）'
+								: `已从 v${result.from} 更新到 v${result.to}：刷新页面后生效；宿主半侧代码要重启 DSH 或 toggle 一次本包`,
+					});
+					await runCheck();
+				} else {
+					setNotice({ kind: 'error', text: `更新失败：${failureText(result)}` });
+				}
+			};
+
+			const checking = state.phase === 'idle' || state.phase === 'checking';
+			const children = [];
+			children.push(h('style', { key: 'style' }, VERSION_STYLE_TEXT));
+			children.push(
+				h(
+					'div',
+					{ key: 'head', style: VERSION_CSS.head },
+					h('h4', { style: VERSION_CSS.title }, '版本'),
+					h('span', { key: 'spacer', style: VERSION_CSS.spacer }),
+					h(
+						'button',
+						{
+							key: 'recheck',
+							type: 'button',
+							className: 'seeact-version-btn',
+							style: VERSION_CSS.button,
+							disabled: checking || busy,
+							title: '重新检查更新',
+							onClick: () => {
+								void runCheck();
+							},
+						},
+						h(RefreshIcon, { key: 'icon' }),
+						busy ? '正在更新…' : '重新检查',
+					),
+				),
+			);
+			children.push(
+				h(
+					'div',
+					{ key: 'panel', style: VERSION_CSS.panel },
+					h(
+						'div',
+						{ style: VERSION_CSS.summary, role: 'status', 'aria-live': 'polite' },
+						h('span', { key: 'glyph', style: { ...VERSION_CSS.glyph, ...(TONE_STYLE[view.tone] || TONE_STYLE.idle) } }, view.glyph),
+						h(
+							'div',
+							{ key: 'text', style: VERSION_CSS.text },
+							h('span', { style: VERSION_CSS.summaryTitle }, view.title),
+							h('span', { style: VERSION_CSS.summarySub }, view.sub),
+						),
+						h(
+							'div',
+							{ key: 'actions', style: VERSION_CSS.actions },
+							view.canUpdate
+								? h(
+										'button',
+										{
+											key: 'update',
+											type: 'button',
+											className: 'seeact-version-primary',
+											style: VERSION_CSS.primary,
+											disabled: busy,
+											onClick: () => {
+												void runUpdate();
+											},
+										},
+										`更新到 v${payload.latest}`,
+									)
+								: null,
+							view.canRetry
+								? h(
+										'button',
+										{
+											key: 'retry',
+											type: 'button',
+											className: 'seeact-version-btn',
+											style: VERSION_CSS.button,
+											disabled: busy,
+											onClick: () => {
+												void runCheck();
+											},
+										},
+										'重试',
+									)
+								: null,
+						),
+					),
+					notice === null
+						? null
+						: h('div', { key: 'notice', style: notice.kind === 'error' ? VERSION_CSS.noticeError : VERSION_CSS.noticeOk }, notice.text),
+					payload !== null && typeof payload.repo === 'string' && payload.ok === true
+						? h('div', { key: 'repo', style: VERSION_CSS.repo }, `安装源：${payload.repo}`)
+						: null,
+				),
+			);
+
+			return h('section', { className: 'seeact-version-card', style: VERSION_CSS.section, 'data-dsh-plugin-version': PKG }, ...children);
+		};
+
+		// ------------------------------------------------------------------
+		// 输入框上方的审批卡：「见行」要动你的屏幕，等你点头（0.36.0，conversation.input.dock）
+		// ------------------------------------------------------------------
+		// 为什么要有它：引擎（或插件自己）判「这一步不可逆」时就停下来等人，但 0.35.x 里这口气只落在对话里 ——
+		// 模型问一句、人答一句，工具调用早就结束了，**人点的头传不回引擎**。这张卡把那一棒接上：
+		//   · 宿主半侧挂着 `/dsh-stiger-SeeAct/approval`（src/approval-desk.mjs），待批的调用在那儿排队等决定；
+		//   · 这里每 1.5 s 问一次有没有待批的；人点「允许 / 拒绝」POST 回去，那个工具调用才继续（或就此收手）。
+		// 没有待批时**整块不渲染** —— 不给每次对话留一条常驻噪音。
+		const APPROVAL_API = '/dsh-stiger-SeeAct/approval';
+		const APPROVAL_CELL_ID = `${PKG}-approval-card`;
+		const APPROVAL_SLOT = 'conversation.input.dock';
+		const APPROVAL_ORDER = 30;
+		/** 轮询间隔：卡片要早于人点（宿主那侧只等 40 s），也比胶囊勤。 */
+		const APPROVAL_POLL_MS = 1500;
+		/** 最多同时显示几张（正常人机上只有一张；多张时先来先显示）。 */
+		const APPROVAL_MAX_ITEMS = 3;
+		/** 「审阅 PPT」按钮的探针间隔：只为「组件被关掉后又打开」能自己亮回来，和版本卡同一节奏。 */
+		const REVIEW_PROBE_MS = 15000;
+
+		/**
+		 * 待批队列 → 渲染用的形态（纯函数：自检直接喂 payload，不必渲染 React）。
+		 *
+		 * @param {object} payload 宿主 GET 回来的 `{ ok, pending[], waitMs }`
+		 * @returns {{ok: boolean, items: Array, waitSec: number}}
+		 */
+		const approvalView = (payload) => {
+			const source = payload !== null && typeof payload === 'object' ? payload : {};
+			const waitMs = typeof source.waitMs === 'number' && source.waitMs > 0 ? source.waitMs : 40000;
+			const raw = Array.isArray(source.pending) ? source.pending : [];
+			const items = raw
+				.slice(0, APPROVAL_MAX_ITEMS)
+				.map((item) => {
+					const entry = item !== null && typeof item === 'object' ? item : {};
+					const lines = Array.isArray(entry.lines)
+						? entry.lines.filter((line) => typeof line === 'string' && line.trim().length > 0).slice(0, 4)
+						: [];
+					return {
+						id: typeof entry.id === 'string' ? entry.id : '',
+						title: clip(entry.title, 60) || 'AI见行要动你的屏幕',
+						lines,
+						irreversible: entry.irreversible === true,
+						waitSec: Math.round(waitMs / 1000),
+					};
+				})
+				.filter((item) => item.id.length > 0);
+			return { ok: source.ok === true, items, waitSec: Math.round(waitMs / 1000) };
+		};
+
+		/** GET 待批队列；失败把 reason 交回去（卡片不渲染，宿主那边会退回「在对话里问」）。 */
+		const requestApprovals = (fetchImpl) => {
+			const doFetch = typeof fetchImpl === 'function' ? fetchImpl : typeof fetch === 'function' ? fetch : null;
+			if (doFetch === null) return Promise.resolve({ ok: false, problem: 'offline', message: '这个环境没有 fetch' });
+			let pending;
+			try {
+				pending = doFetch(`${APPROVAL_API}`, { cache: 'no-store', headers: { accept: 'application/json' } });
+			} catch (error) {
+				return Promise.resolve({ ok: false, problem: 'offline', message: String(error?.message ?? error) });
+			}
+			return Promise.resolve(pending).then(
+				(response) => {
+					const status = typeof response?.status === 'number' ? response.status : 0;
+					if (status === 403) return { ok: false, problem: 'forbidden', message: PROBLEM_TEXT.forbidden };
+					if (status === 404) return { ok: false, problem: 'route-missing', message: '宿主没有挂上审批路由' };
+					if (!response || response.ok === false) return { ok: false, problem: 'offline', message: `HTTP ${status}` };
+					return Promise.resolve(response.json()).then(
+						(body) => (body && body.ok === true ? { ...body } : { ok: false, problem: 'unknown', message: clip(body?.message) }),
+						() => ({ ok: false, problem: 'offline', message: '宿主回的不是 JSON' }),
+					);
+				},
+				(error) => ({ ok: false, problem: 'offline', message: String(error?.message ?? error) }),
+			);
+		};
+
+		/** POST 人的决定（allow / deny）；宿主把新的待批队列一起回过来，省一次轮询。 */
+		const requestDecision = (id, decision, fetchImpl) => {
+			const doFetch = typeof fetchImpl === 'function' ? fetchImpl : typeof fetch === 'function' ? fetch : null;
+			if (doFetch === null) return Promise.resolve({ ok: false, problem: 'offline', message: '这个环境没有 fetch' });
+			let pending;
+			try {
+				pending = doFetch(`${APPROVAL_API}`, {
+					method: 'POST',
+					headers: { accept: 'application/json', 'content-type': 'application/json' },
+					body: JSON.stringify({ id, decision }),
+				});
+			} catch (error) {
+				return Promise.resolve({ ok: false, problem: 'offline', message: String(error?.message ?? error) });
+			}
+			return Promise.resolve(pending).then(
+				(response) => {
+					const status = typeof response?.status === 'number' ? response.status : 0;
+					if (status === 403) return { ok: false, problem: 'forbidden', message: PROBLEM_TEXT.forbidden };
+					if (status === 404) return { ok: false, problem: 'not-found', message: '这张卡不在了（已过期或已经点过）' };
+					if (!response || response.ok === false) return { ok: false, problem: 'offline', message: `HTTP ${status}` };
+					return Promise.resolve(response.json()).then(
+						(body) => (body && body.ok === true ? { ...body } : { ok: false, problem: 'unknown', message: clip(body?.message) }),
+						() => ({ ok: false, problem: 'offline', message: '宿主回的不是 JSON' }),
+					);
+				},
+				(error) => ({ ok: false, problem: 'offline', message: String(error?.message ?? error) }),
+			);
+		};
+
+		const APPROVAL_CSS = {
+			card: {
+				width: '100%',
+				boxSizing: 'border-box',
+				display: 'flex',
+				flexDirection: 'column',
+				gap: '8px',
+				padding: '10px 12px',
+				border: `1px solid ${LINE}`,
+				borderLeft: `3px solid ${WARN}`,
+				borderRadius: '10px',
+				background: SURFACE,
+				color: LABEL,
+				fontSize: '13px',
+				lineHeight: '1.5',
+			},
+			head: { display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', color: MUTED },
+			dot: { width: '6px', height: '6px', borderRadius: '50%', background: WARN, flex: '0 0 auto' },
+			item: { display: 'flex', flexDirection: 'column', gap: '4px' },
+			titleRow: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' },
+			title: { fontSize: '13px', fontWeight: '600', color: LABEL },
+			badge: {
+				padding: '0 6px',
+				borderRadius: '999px',
+				border: `1px solid ${LINE_STRONG}`,
+				color: WARN,
+				fontSize: '11px',
+				lineHeight: '18px',
+			},
+			line: { fontSize: '12px', color: MUTED, wordBreak: 'break-word' },
+			row: { display: 'flex', alignItems: 'center', gap: '8px', marginTop: '2px' },
+			hint: { fontSize: '12px', color: MUTED, marginRight: 'auto' },
+			allow: {
+				height: '28px',
+				padding: '0 14px',
+				borderRadius: '8px',
+				border: 'none',
+				background: BRAND,
+				color: ON_BRAND,
+				fontSize: '13px',
+				cursor: 'pointer',
+			},
+			deny: {
+				height: '28px',
+				padding: '0 14px',
+				borderRadius: '8px',
+				border: `1px solid ${LINE_STRONG}`,
+				background: 'transparent',
+				color: ERR,
+				fontSize: '13px',
+				cursor: 'pointer',
+			},
+		};
+
+		/** 审批卡本体：只渲染宿主说有的那些（人点完立刻按宿主的回执重画）。 */
+		const ApprovalCard = () => {
+			const initial = { phase: 'loading', items: [], busyId: null };
+			const [view, setView] = useState(initial);
+			const busyRef = useRef(false);
+			const aliveRef = useRef(true);
+
+			const applyPayload = (payload) => {
+				const next = approvalView(payload);
+				// 宿主连不上 / 路由没了 / 不是本机：把卡撤掉。留一张点不动的卡比没有卡更糟（人以为还能批）。
+				setView({ phase: 'ready', items: next.ok ? next.items : [], busyId: null });
+			};
+
+			const load = () => {
+				requestApprovals().then((payload) => {
+					if (!aliveRef.current || busyRef.current) return;
+					applyPayload(payload);
+				});
+			};
+
+			useEffect(() => {
+				aliveRef.current = true;
+				load();
+				if (typeof window === 'undefined') {
+					return () => {
+						aliveRef.current = false;
+					};
+				}
+				const tick = () => {
+					// 页面在后台时不轮询：没人在看屏幕，宿主那边就不该挂人（它会立刻回 no-client）。
+					const hidden =
+						typeof document !== 'undefined' && document !== null && document.visibilityState === 'hidden';
+					if (hidden || busyRef.current) return;
+					load();
+				};
+				const timer = typeof window.setInterval === 'function' ? window.setInterval(tick, APPROVAL_POLL_MS) : null;
+				const onWake = () => tick();
+				if (typeof window.addEventListener === 'function') {
+					window.addEventListener('focus', onWake);
+					window.addEventListener('visibilitychange', onWake);
+				}
+				return () => {
+					aliveRef.current = false;
+					if (timer !== null && typeof window.clearInterval === 'function') window.clearInterval(timer);
+					if (typeof window.removeEventListener === 'function') {
+						window.removeEventListener('focus', onWake);
+						window.removeEventListener('visibilitychange', onWake);
+					}
+				};
+			}, []);
+
+			const decide = (id, decision) => {
+				if (busyRef.current) return;
+				busyRef.current = true;
+				setView((previous) => ({ ...previous, busyId: id }));
+				requestDecision(id, decision).then((payload) => {
+					busyRef.current = false;
+					if (!aliveRef.current) return;
+					if (payload && payload.ok === true) {
+						// 宿主把新队列一起回了：直接照它画，别再等下一拍（waitMs 缺省时 approvalView 用 40 s）。
+						applyPayload({ ok: true, pending: Array.isArray(payload.pending) ? payload.pending : [], waitMs: payload.waitMs });
+						return;
+					}
+					// 卡不在了 / 连不上：刷新一次，让界面跟宿主对齐（别把人卡在一张点不动的卡上）。
+					load();
+				});
+			};
+
+			return renderApprovalCard(view, decide);
+		};
+
+		/**
+		 * 卡片长什么样（纯函数：`view` + 一个「人点了什么」的回调 → 元素树；没有待批就回 null）。
+		 * 拆出来是为了自检能直接断言渲染，不必造 React 状态；也让「空队列不渲染」这条一眼可验。
+		 */
+		const renderApprovalCard = (view, decide) => {
+			if (view === null || typeof view !== 'object' || !Array.isArray(view.items) || view.items.length === 0) return null;
+			return h(
+				'div',
+				{
+					className: `${PKG}-approval-card`,
+					role: 'group',
+					'aria-label': 'AI见行：等你确认的动作',
+					style: APPROVAL_CSS.card,
+				},
+				h(
+					'div',
+					{ style: APPROVAL_CSS.head },
+					h('span', { style: APPROVAL_CSS.dot }),
+					h('span', null, 'AI见行要动你的屏幕，等你点头'),
+				),
+				...view.items.map((item) =>
+					h(
+						'div',
+						{ key: item.id, style: APPROVAL_CSS.item },
+						h(
+							'div',
+							{ style: APPROVAL_CSS.titleRow },
+							h('span', { style: APPROVAL_CSS.title }, item.title),
+							item.irreversible ? h('span', { style: APPROVAL_CSS.badge }, '不可逆') : null,
+						),
+						item.lines.length === 0 ? null : h('div', { style: APPROVAL_CSS.line }, item.lines.join(' · ')),
+						h(
+							'div',
+							{ style: APPROVAL_CSS.row },
+							h('span', { style: APPROVAL_CSS.hint }, `${item.waitSec} 秒不点＝不做`),
+							h(
+								'button',
+								{
+									type: 'button',
+									style: APPROVAL_CSS.deny,
+									disabled: view.busyId !== null,
+									title: '这一步不执行，也不许模型换个姿势重试',
+									onClick: () => decide(item.id, 'deny'),
+								},
+								'拒绝',
+							),
+							h(
+								'button',
+								{
+									type: 'button',
+									style: APPROVAL_CSS.allow,
+									disabled: view.busyId !== null,
+									title: '执行这一步（不再多问）',
+									onClick: () => decide(item.id, 'allow'),
+								},
+								'允许',
+							),
+						),
+					),
+				),
+			);
+		};
+
+
+		// ------------------------------------------------------------------
+		// 输入框下方的「审阅 PPT」按钮（2.13.0，conversation.composer.dock）
+		// ------------------------------------------------------------------
+		// 要解决的事：人拿到一版 PPT，最自然的说法是「第 3 页那句太长」——但对着对话说，
+		// 模型得靠猜是哪句、哪一页。这里给一个看得见的页面：点句子、写「改成什么」、提交，
+		// 清单直接落成 `_review\feedback.json`，模型读文件改，不用人复述。
+		//
+		// 页面由本包宿主在同源 webServer 上直接服务（src\review\routes.mjs）：
+		//   GET  /dsh-stiger-SeeAct/review/decks          有哪些 deck 能审
+		//   GET  /dsh-stiger-SeeAct/review/page?deck=<id> 审阅页（HTML，宿主注入桥）
+		// 同源 ⇒ 不加 CORS、不另起端口、认证跟宿主一致；弹窗里的 iframe 也同源。
+		//
+		// 提交后**不假装叫醒了模型**：宿主拿不到 session id（composer.dock 槽的 props 是空对象），
+		// 所以页面照实说「已落盘，回到对话里说一声」—— 与「人在对话里补一句」同一条事实。
+		const REVIEW_API = '/dsh-stiger-SeeAct/review';
+		const REVIEW_CELL_ID = `${PKG}-review-button`;
+		const REVIEW_SLOT = 'conversation.composer.dock';
+		const REVIEW_ORDER = -1000;
+
+		/** 宿主 /decks → 渲染用清单（纯函数：自测直接喂 payload，不必渲染 React）。 */
+		const reviewDecks = (payload) => {
+			const source = payload !== null && typeof payload === 'object' ? payload : {};
+			const raw = Array.isArray(source.decks) ? source.decks : [];
+			const decks = raw
+				.map((item) => {
+					const entry = item !== null && typeof item === 'object' ? item : {};
+					return {
+						id: typeof entry.id === 'string' ? entry.id : '',
+						title: clip(entry.title, 48) || '未命名',
+						pages: typeof entry.pages === 'number' && Number.isFinite(entry.pages) ? Math.max(0, Math.round(entry.pages)) : 0,
+						at: typeof entry.at === 'string' ? entry.at : '',
+					};
+				})
+				.filter((deck) => deck.id.length > 0);
+			return { ok: source.ok === true, decks };
+		};
+
+		/** 清单上一行小字：`3 页 · 12-09 11:53`（登记时间读不出就只写页数）。 */
+		const reviewMeta = (deck) => {
+			if (deck === null || typeof deck !== 'object') return '';
+			const parts = [];
+			if (deck.pages > 0) parts.push(`${deck.pages} 页`);
+			const at = typeof deck.at === 'string' ? deck.at.replace('T', ' ').trim() : '';
+			if (at.length >= 16) parts.push(at.slice(5, 16));
+			else if (at.length > 0) parts.push(at);
+			return parts.join(' · ');
+		};
+
+		/** GET 清单；失败把 reason 交回去（弹窗里说清，不静默空着）。 */
+		const requestDecks = (fetchImpl) => {
+			const doFetch = typeof fetchImpl === 'function' ? fetchImpl : typeof fetch === 'function' ? fetch : null;
+			if (doFetch === null) return Promise.resolve({ ok: false, problem: 'offline', message: '这个环境没有 fetch' });
+			let pending;
+			try {
+				pending = doFetch(`${REVIEW_API}/decks`, { cache: 'no-store', headers: { accept: 'application/json' } });
+			} catch (error) {
+				return Promise.resolve({ ok: false, problem: 'offline', message: String(error?.message ?? error) });
+			}
+			return Promise.resolve(pending).then(
+				(response) => {
+					const status = typeof response?.status === 'number' ? response.status : 0;
+					if (status === 403) return { ok: false, problem: 'forbidden', message: '只允许本机访问' };
+					if (status === 404) return { ok: false, problem: 'route-missing', message: '宿主没有挂上审阅路由（插件要重启一次）' };
+					if (!response || response.ok === false) return { ok: false, problem: 'offline', message: `HTTP ${status}` };
+					return Promise.resolve(response.json()).then(
+						(body) => {
+							const parsed = reviewDecks(body);
+							return parsed.ok ? parsed : { ok: false, problem: 'unknown', message: '宿主回的清单对不上' };
+						},
+						() => ({ ok: false, problem: 'offline', message: '宿主回的不是 JSON' }),
+					);
+				},
+				(error) => ({ ok: false, problem: 'offline', message: String(error?.message ?? error) }),
+			);
+		};
+
+		/**
+		 * 页面里引用了、但「选择文件…」带不过来的同目录资源（相对路径的 src / href）。
+		 *
+		 * 一次只能收一个文件，`<link href="./x.css">`、`<img src="logo.svg">` 这类
+		 * 相对引用会 404 —— 页面打开是白板 / 缺图。这里只负责数出来，好让人知道
+		 * 不是「没打开」，而是「少了几个文件」。
+		 */
+		const REVIEW_REL_REF = /(?:src|href)\s*=\s*["']([^"']+)["']/gi;
+		const reviewMissingAssets = (html) => {
+			if (typeof html !== 'string' || html === '') return [];
+			const found = [];
+			REVIEW_REL_REF.lastIndex = 0;
+			let match = REVIEW_REL_REF.exec(html);
+			while (match !== null) {
+				const url = String(match[1]).trim();
+				// 绝对地址、锚点、协议自带的（http: / data: / blob: / mailto:…）都不缺。
+				if (url !== '' && !/^(?:#|\/\/|\/|[a-z][a-z0-9+.-]*:)/i.test(url) && found.indexOf(url) < 0) found.push(url);
+				match = REVIEW_REL_REF.exec(html);
+			}
+			return found;
+		};
+
+		/**
+		 * POST /upload：「选择文件…」把一份本地 HTML 审阅页交给宿主 —— 宿主把它存到
+		 * `%LOCALAPPDATA%\AiSeeAct\review-uploads\<id>\index.html`、注入桥、登记成 deck，
+		 * 回一个 deckId。这样外部生成/同事发来的审阅页也能在弹窗里打开并提交。
+		 */
+		const uploadReviewPage = (file, fetchImpl) => {
+			const doFetch = typeof fetchImpl === 'function' ? fetchImpl : typeof fetch === 'function' ? fetch : null;
+			if (doFetch === null) return Promise.resolve({ ok: false, message: '这个环境没有 fetch' });
+			if (file === null || typeof file !== 'object' || typeof file.text !== 'function') {
+				return Promise.resolve({ ok: false, message: '没读到文件' });
+			}
+			const name = typeof file.name === 'string' ? file.name : '';
+			return Promise.resolve(file.text()).then((html) => {
+				let pending;
+				try {
+					pending = doFetch(`${REVIEW_API}/upload`, {
+						method: 'POST',
+						headers: { 'content-type': 'application/json', accept: 'application/json' },
+						body: JSON.stringify({ name, html }),
+					});
+				} catch (error) {
+					return { ok: false, message: String(error?.message ?? error) };
+				}
+				return Promise.resolve(pending).then(
+					(response) => {
+						const status = typeof response?.status === 'number' ? response.status : 0;
+						return Promise.resolve(response.json()).then(
+							(body) => {
+								const payload = body !== null && typeof body === 'object' ? body : {};
+								if (payload.ok === true && typeof payload.deckId === 'string' && payload.deckId !== '') {
+									return {
+										ok: true,
+										deckId: payload.deckId,
+										title: typeof payload.title === 'string' ? payload.title : name,
+										feedback: typeof payload.feedback === 'string' ? payload.feedback : '',
+										assets: reviewMissingAssets(html),
+									};
+								}
+								return { ok: false, message: typeof payload.error === 'string' ? payload.error : `HTTP ${status}` };
+							},
+							() => ({ ok: false, message: `宿主回的不是 JSON（HTTP ${status}）` }),
+						);
+					},
+					(error) => ({ ok: false, message: String(error?.message ?? error) }),
+				);
+			}, (error) => ({ ok: false, message: String(error?.message ?? error) }));
+		};
+
+		const REVIEW_CSS = {
+			notice: {
+				padding: '8px 16px',
+				borderBottom: `1px solid ${LINE}`,
+				color: MUTED,
+				fontSize: '12px',
+				lineHeight: '1.5',
+			},
+			button: {
+				height: '26px',
+				padding: '0 10px',
+				margin: '2px 0',
+				marginRight: 'auto',
+				borderRadius: '13px',
+				border: `1px solid ${LINE_STRONG}`,
+				background: 'transparent',
+				color: MUTED,
+				fontSize: '12px',
+				lineHeight: '1',
+				cursor: 'pointer',
+				whiteSpace: 'nowrap',
+			},
+			overlay: {
+				position: 'fixed',
+				inset: '0',
+				zIndex: 2147483000,
+				background: 'var(--dsw-alias-bg-mask, rgba(15, 18, 25, 0.45))',
+				display: 'flex',
+				alignItems: 'center',
+				justifyContent: 'center',
+				padding: '24px',
+			},
+			dialog: {
+				width: 'min(1080px, 94vw)',
+				height: 'min(86vh, 900px)',
+				display: 'flex',
+				flexDirection: 'column',
+				background: SURFACE_2,
+				color: LABEL,
+				border: `1px solid ${LINE_STRONG}`,
+				borderRadius: '12px',
+				boxShadow: '0 24px 64px rgba(0, 0, 0, 0.35)',
+				overflow: 'hidden',
+			},
+			head: {
+				display: 'flex',
+				alignItems: 'center',
+				gap: '12px',
+				padding: '12px 16px',
+				borderBottom: `1px solid ${LINE}`,
+				flex: '0 0 auto',
+			},
+			title: { fontSize: '14px', fontWeight: 600, lineHeight: '1.4' },
+			subtitle: { fontSize: '12px', color: MUTED, lineHeight: '1.5' },
+			grow: { flex: '1 1 auto', minWidth: '0' },
+			toolbar: { display: 'flex', alignItems: 'center', gap: '8px', flex: '0 0 auto' },
+			select: {
+				height: '28px',
+				maxWidth: '260px',
+				padding: '0 8px',
+				borderRadius: '8px',
+				border: `1px solid ${LINE_STRONG}`,
+				background: SURFACE,
+				color: LABEL,
+				fontSize: '13px',
+			},
+			ghost: {
+				height: '28px',
+				padding: '0 12px',
+				borderRadius: '8px',
+				border: `1px solid ${LINE_STRONG}`,
+				background: 'transparent',
+				color: LABEL,
+				fontSize: '13px',
+				cursor: 'pointer',
+			},
+			frame: { flex: '1 1 auto', width: '100%', border: 'none', background: 'transparent' },
+			state: {
+				flex: '1 1 auto',
+				display: 'flex',
+				flexDirection: 'column',
+				alignItems: 'center',
+				justifyContent: 'center',
+				gap: '8px',
+				padding: '40px 24px',
+				textAlign: 'center',
+			},
+			stateTitle: { fontSize: '14px', fontWeight: 600 },
+			stateBody: { fontSize: '12px', color: MUTED, lineHeight: '1.6', maxWidth: '460px' },
+			foot: {
+				display: 'flex',
+				alignItems: 'center',
+				gap: '8px',
+				padding: '8px 16px',
+				borderTop: `1px solid ${LINE}`,
+				fontSize: '12px',
+				color: MUTED,
+				flex: '0 0 auto',
+			},
+			bad: { color: ERR },
+		};
+
+		/** 空态 / 加载 / 出错共用的一块：一行标题 + 一句「下一步怎么办」。 */
+		const reviewState = (title, body, extra) =>
+			h(
+				'div',
+				{ style: REVIEW_CSS.state },
+				h('div', { style: REVIEW_CSS.stateTitle }, title),
+				body === '' ? null : h('div', { style: REVIEW_CSS.stateBody }, body),
+				extra === undefined ? null : extra,
+			);
+
+		/** 审阅页提交成功后发给父窗口的消息 type（页面 → 弹窗，只用来关窗）。 */
+		const REVIEW_SUBMITTED = 'seeact-review-submitted';
+
+		/**
+		 * 这条 message 是不是「iframe 里的审阅页提交完了」。
+		 * 三件事都要对：来源就是我们那个 iframe、type 对、形状是对象 —— 别的页面/扩展插进来的消息一律不理。
+		 */
+		function isReviewSubmitted(event, frame) {
+			if (event === null || typeof event !== 'object') return false;
+			if (frame === null || typeof frame !== 'object') return false;
+			if (event.source !== frame.contentWindow) return false;
+			const data = event.data;
+			if (data === null || typeof data !== 'object') return false;
+			return data.type === REVIEW_SUBMITTED;
+		}
+
+		/** 弹窗本体：清单 + 选中的那个 deck 的审阅页（iframe，同源）。 */
+		const ReviewDialog = ({ onClose }) => {
+			const [view, setView] = useState({ phase: 'loading', decks: [], activeId: '', message: '', frameKey: 0, notice: '', busy: false });
+			const aliveRef = useRef(true);
+			const closeRef = useRef(null);
+			const fileRef = useRef(null);
+			const frameRef = useRef(null);
+
+			function load() {
+				setView((previous) => ({ ...previous, phase: 'loading', message: '' }));
+				requestDecks().then((payload) => {
+					if (!aliveRef.current) return;
+					if (payload.ok !== true) {
+						setView({ phase: 'error', decks: [], activeId: '', message: payload.message || '原因不明', frameKey: 0, notice: '', busy: false });
+						return;
+					}
+					setView((previous) => {
+						const decks = payload.decks;
+						const keep = decks.some((deck) => deck.id === previous.activeId) ? previous.activeId : decks.length > 0 ? decks[0].id : '';
+						return { ...previous, phase: 'ready', decks, activeId: keep, message: '' };
+					});
+				});
+			}
+
+			/** 重载：清单重读 + 页面重开（页面里的图/清单改了，人点一下就能看见）。 */
+			function reload() {
+				load();
+				setView((previous) => ({ ...previous, frameKey: previous.frameKey + 1, notice: '' }));
+			}
+
+			/** 选择文件…：本地 HTML 审阅页交给宿主存一份并登记，然后直接打开它。 */
+			function onPickFile(event) {
+				const file = event.target && event.target.files ? event.target.files[0] : null;
+				if (event.target) event.target.value = '';
+				if (!file) return;
+				setView((previous) => ({ ...previous, busy: true, notice: `正在收下「${file.name}」…` }));
+				uploadReviewPage(file).then((result) => {
+					if (!aliveRef.current) return;
+					if (result.ok !== true) {
+						setView((previous) => ({ ...previous, busy: false, notice: `这份文件打不开：${result.message}` }));
+						return;
+					}
+					// 先把它塞进清单再选中：后端只回 deckId，标题/落点都按回执说。
+					const missing = Array.isArray(result.assets) ? result.assets : [];
+					const lack =
+						missing.length === 0
+							? ''
+							: ` · 这页还要 ${missing.length} 个同目录文件（${missing.slice(0, 2).join('、')}${missing.length > 2 ? '…' : ''}），「选择文件…」一次只带一个，它们会缺`;
+					setView((previous) => {
+						const decks = previous.decks.some((deck) => deck.id === result.deckId)
+							? previous.decks
+							: previous.decks.concat([{ id: result.deckId, title: result.title, pages: 0, at: '' }]);
+						return {
+							...previous,
+							phase: 'ready',
+							decks,
+							activeId: result.deckId,
+							frameKey: previous.frameKey + 1,
+							busy: false,
+							notice:
+								result.feedback === ''
+									? `已打开「${result.title}」${lack}`
+									: `已打开「${result.title}」 · 意见落在 ${result.feedback}${lack}`,
+						};
+					});
+				});
+			}
+
+			useEffect(() => {
+				aliveRef.current = true;
+				load();
+				if (closeRef.current !== null && typeof closeRef.current.focus === 'function') closeRef.current.focus();
+				if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+					return () => {
+						aliveRef.current = false;
+					};
+				}
+				const onKey = (event) => {
+					if (event.key !== 'Escape') return;
+					event.stopPropagation();
+					onClose();
+				};
+				window.addEventListener('keydown', onKey);
+				// 页面把清单交上去了 → 弹窗自己关掉（用户 2026-12-09：「点了提交没有反应，也没有自动关闭」）。
+				// 留 900ms 让页面里那句「已提交 N 条 · 已落盘…」先被看见，再收窗口。
+				const onMessage = (event) => {
+					if (!isReviewSubmitted(event, frameRef.current)) return;
+					setView((previous) => ({ ...previous, notice: '已提交，回到对话里说一声「按意见改」' }));
+					setTimeout(() => {
+						if (aliveRef.current) onClose();
+					}, 900);
+				};
+				window.addEventListener('message', onMessage);
+				return () => {
+					aliveRef.current = false;
+					window.removeEventListener('keydown', onKey);
+					window.removeEventListener('message', onMessage);
+				};
+			}, []);
+
+			const decks = view.decks;
+			const active = decks.find((deck) => deck.id === view.activeId) || null;
+
+			let body;
+			if (view.phase === 'loading') {
+				body = reviewState('正在找登记过的 PPT…', '');
+			} else if (view.phase === 'error') {
+				body = reviewState(
+					'取不到审阅清单',
+					view.message,
+					h(
+						'button',
+						{ type: 'button', style: REVIEW_CSS.ghost, onClick: load },
+						'重试',
+					),
+				);
+			} else if (active === null) {
+				body = reviewState(
+					'还没有做好的 PPT',
+					'在对话里让模型做一版（/ppt），做完这里就会出现。',
+					h(
+						'button',
+						{ type: 'button', style: REVIEW_CSS.ghost, onClick: load },
+						'刷新',
+					),
+				);
+			} else {
+				body = h('iframe', {
+					key: `${active.id}:${view.frameKey}`,
+					ref: frameRef,
+					title: `审阅 ${active.title}`,
+					src: `${REVIEW_API}/page?deck=${encodeURIComponent(active.id)}&v=${view.frameKey}`,
+					style: REVIEW_CSS.frame,
+				});
+			}
+
+			const dialog = h(
+				'div',
+				{
+					className: `${PKG}-review-dialog`,
+					role: 'dialog',
+					'aria-modal': 'true',
+					'aria-label': '审阅 PPT',
+					style: REVIEW_CSS.dialog,
+				},
+				h(
+					'div',
+					{ style: REVIEW_CSS.head },
+					h(
+						'div',
+						{ style: REVIEW_CSS.grow },
+						h('div', { style: REVIEW_CSS.title }, '审阅 PPT'),
+						h('div', { style: REVIEW_CSS.subtitle }, '点页面上的句子，写下要改成什么'),
+					),
+					h(
+						'div',
+						{ style: REVIEW_CSS.toolbar },
+						decks.length > 1
+							? h(
+									'select',
+									{
+										style: REVIEW_CSS.select,
+										value: view.activeId,
+										'aria-label': '换一版 PPT',
+										onChange: (event) => setView((previous) => ({ ...previous, activeId: event.target.value, frameKey: previous.frameKey + 1 })),
+									},
+									...decks.map((deck) =>
+										h(
+											'option',
+											{ key: deck.id, value: deck.id },
+											reviewMeta(deck) === '' ? deck.title : `${deck.title}（${reviewMeta(deck)}）`,
+										),
+									),
+								)
+							: null,
+						h('input', {
+							type: 'file',
+							accept: '.html,.htm,text/html',
+							ref: fileRef,
+							style: { display: 'none' },
+							onChange: onPickFile,
+						}),
+						h(
+							'button',
+							{
+								type: 'button',
+								style: REVIEW_CSS.ghost,
+								title: '打开一份本机的 HTML 审阅页（宿主会存一份并注入桥）',
+								disabled: view.busy === true,
+								onClick: () => {
+									if (fileRef.current !== null && typeof fileRef.current.click === 'function') fileRef.current.click();
+								},
+							},
+							'选择文件…',
+						),
+						h(
+							'button',
+							{ type: 'button', style: REVIEW_CSS.ghost, title: '重读清单并重开页面', onClick: reload },
+							'重载',
+						),
+						h(
+							'button',
+							{ type: 'button', style: REVIEW_CSS.ghost, ref: closeRef, title: '关闭（Esc）', onClick: onClose },
+							'关闭',
+						),
+					),
+				),
+				view.notice === '' ? null : h('div', { style: REVIEW_CSS.notice }, view.notice),
+				body,
+				active === null
+					? null
+					: h(
+							'div',
+							{ style: REVIEW_CSS.foot },
+							'提交后回到对话里说一声「按意见改」，模型就会按这份清单改；改完再编译一版。',
+						),
+			);
+
+			const overlay = h(
+				'div',
+				{
+					style: REVIEW_CSS.overlay,
+					onClick: (event) => {
+						if (event.target === event.currentTarget) onClose();
+					},
+				},
+				dialog,
+			);
+			// 浮层必须 portal 到 body：输入框那一片有 overflow / transform，就地渲染会被裁掉。
+			if (createPortal !== null && typeof document !== 'undefined' && document !== null && document.body) {
+				return createPortal(overlay, document.body);
+			}
+			return overlay;
+		};
+
+		/**
+		 * 这颗按钮要不要藏起来。
+		 *
+		 * 只有一种情形藏：宿主根本没挂审阅路由（`problem === 'route-missing'`）—— 那是
+		 * 「审阅 PPT」组件被关掉了。别的错（离线 / 403 / 清单对不上）留着按钮，点开会有具体说法，
+		 * 免得让人以为功能被删了。
+		 */
+		const reviewButtonHidden = (payload) =>
+			payload !== null && typeof payload === 'object' && payload.ok !== true && payload.problem === 'route-missing';
+
+		/** 输入框下方那颗按钮：不占地方、没有 deck 也能点（点开是空态，告诉人下一步）。 */
+		const ReviewButton = () => {
+			const [open, setOpen] = useState(false);
+			const [mounted, setMounted] = useState(true);
+			useEffect(() => {
+				let live = true;
+				// 组件被关掉 → 宿主不挂路由 → 藏；用户又把组件打开时，不该还要人去刷新页面才找回来。
+				// 所以这个探针不是一次性的：15 s 一次（和版本卡同一节奏），路由回来了按钮自己亮。
+				const probe = () => requestDecks().then((payload) => {
+					if (live) setMounted(!reviewButtonHidden(payload));
+				});
+				probe();
+				const timer = typeof window.setInterval === 'function'
+					? window.setInterval(probe, REVIEW_PROBE_MS)
+					: null;
+				return () => {
+					live = false;
+					if (timer !== null && typeof window.clearInterval === 'function') window.clearInterval(timer);
+				};
+			}, []);
+			if (!mounted) return null;
+			return h(
+				react.Fragment,
+				null,
+				h(
+					'button',
+					{
+						type: 'button',
+						className: `${PKG}-review-button`,
+						style: REVIEW_CSS.button,
+						title: '看一版做好的 PPT，点着一句话提意见',
+						onClick: () => setOpen(true),
+					},
+					'审阅 PPT',
+				),
+				open ? h(ReviewDialog, { onClose: () => setOpen(false) }) : null,
+			);
+		};
+
+		const apply = (ctx) => {
+			// 组合包详情页的「版本」卡：排在宿主「来源信息」之前（那块是 order 90），与宿主自己的版式一致。
+			ctx.slots.inject('plugins.detail.section', () =>
+				ctx.slots.register({ name: 'plugins.detail.section', id: VERSION_CELL_ID, order: 85 }, VersionSection),
+			);
+			// 审批卡（0.36.0）：输入框卡片正上方一条通栏（宿主文档：Full-width entries above the composer card）。
+			// 槽位拿不到只等于没人能点这张卡 —— 工具照旧可用（宿主会退回「模型在对话里问」）。
+			try {
+				ctx.slots.inject(APPROVAL_SLOT, () =>
+					ctx.slots.register({ name: APPROVAL_SLOT, id: APPROVAL_CELL_ID, order: APPROVAL_ORDER }, ApprovalCard),
+				);
+			} catch (error) {
+				try {
+					console.error(`[${PKG}] approval card registration failed:`, error);
+				} catch {
+					/* 控制台都没了就算了 */
+				}
+			}
+			// PPT 审阅按钮（2.13.0）：输入框下方一排，靠左。挂不上只等于没人能点那颗按钮。
+			try {
+				ctx.slots.inject(REVIEW_SLOT, () =>
+					ctx.slots.register({ name: REVIEW_SLOT, id: REVIEW_CELL_ID, order: REVIEW_ORDER }, ReviewButton),
+				);
+			} catch (error) {
+				try {
+					console.error(`[${PKG}] review button registration failed:`, error);
+				} catch {
+					/* 控制台都没了就算了 */
+				}
+			}
+		};
+
+		exports.apply = apply;
+		exports.inject = inject;
+		// 纯函数透出（供 tools/test-version-client.mjs 做确定性断言，不必渲染 React）。
+		exports.__internals = {
+			VERSION_API,
+			VERSION_CELL_ID,
+			formatClock,
+			failureText,
+			describeVersion,
+			PROBLEM_TEXT,
+			requestCheck,
+			requestUpdate,
+			VersionSection,
+			// 审批卡（0.36.0）
+			APPROVAL_API,
+			APPROVAL_CELL_ID,
+			APPROVAL_SLOT,
+			APPROVAL_ORDER,
+			APPROVAL_POLL_MS,
+			approvalView,
+			requestApprovals,
+			requestDecision,
+			renderApprovalCard,
+			ApprovalCard,
+			// PPT 审阅按钮（2.13.0）
+			REVIEW_API,
+			REVIEW_CELL_ID,
+			REVIEW_SLOT,
+			REVIEW_ORDER,
+			reviewDecks,
+			reviewMeta,
+			requestDecks,
+			uploadReviewPage,
+			REVIEW_SUBMITTED,
+			isReviewSubmitted,
+			reviewButtonHidden,
+			ReviewButton,
+			ReviewDialog,
+		};
+		return module.exports;
+	},
+});

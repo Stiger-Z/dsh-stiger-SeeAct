@@ -1,0 +1,104 @@
+{
+  "version": "2.21.0",
+  "name": "dsh-stiger-SeeAct",
+  "license": "MIT",
+  "description": "See and drive the Windows desktop and web (screenshots, OCR, UI Automation clicks and typing, DOM-level browser clicks) plus the skills and Kingdee knowledge packs that come with it (Kingdee client and BOS platform work, operating manuals, PPT review), with every new app explored once and settled as a reusable skill.",
+  "type": "module",
+  "main": "src/index.js",
+  "bin": {
+    "seeact": "bin/cli.mjs",
+    "seeact-mcp": "bin/mcp.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Stiger-Z/dsh-stiger-SeeAct.git"
+  },
+  "homepage": "https://github.com/Stiger-Z/dsh-stiger-SeeAct",
+  "exports": {
+    ".": {
+      "default": "./src/index.js"
+    },
+    "./engine": {
+      "default": "./src/engine/uia.mjs"
+    },
+    "./see": {
+      "default": "./src/see/see.mjs"
+    },
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./client": {
+      "default": "./src/client.js"
+    },
+    "./ppt": {
+      "default": "./src/ppt/component.mjs"
+    },
+    "./ppt/locale/*.json": "./src/ppt/locale/*.json",
+    "./manual": {
+      "default": "./src/manual/component.mjs"
+    },
+    "./manual/locale/*.json": "./src/manual/locale/*.json",
+    "./kingdee": {
+      "default": "./src/kingdee/component.mjs"
+    },
+    "./kingdee/locale/*.json": "./src/kingdee/locale/*.json",
+    "./kb": {
+      "default": "./src/kb/component.mjs"
+    },
+    "./kb/locale/*.json": "./src/kb/locale/*.json",
+    "./dev": {
+      "default": "./src/dev/component.mjs"
+    },
+    "./dev/locale/*.json": "./src/dev/locale/*.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "bin",
+    "locale",
+    "skills",
+    "vendor",
+    "docs",
+    "icon.svg",
+    "cordis.patch.yml",
+    "README.md",
+    "LICENSE",
+    "tools/install-ffmpeg.ps1",
+    "tools/install-node.ps1",
+    "tools/install-paddle-ocr.ps1"
+  ],
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "computer-use",
+    "windows",
+    "uia",
+    "screen-capture",
+    "see-and-act",
+    "seeact",
+    "aiseeact",
+    "AI见行"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "os": [
+    "win32"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-slots"
+      ]
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.4",
+    "@deepseek-ai/schemastery": "^3.18.1"
+  }
+}
