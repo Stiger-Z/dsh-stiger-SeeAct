@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "开发方法论",
+    "description": "写代码与做需求这一套通用工作流（25 条）：需求拆解与技术方案（to-spec / to-tickets / implement / implement-spec）、TDD、诊断疑难 bug（diagnosing-bugs）、代码评审（code-review）、领域建模、PR、原型验证、资料调研、回顾与交接（retro / handoff）、意图澄清（grill 系列）、triaging 等。关掉这一项，这 25 条从清单里消失；见行的本机作业、改界面、写技能那些技能留在主项，不受影响。"
+  }
+}
