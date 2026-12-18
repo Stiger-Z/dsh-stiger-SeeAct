@@ -1,0 +1,41 @@
+# dsh-stiger-SeeAct 的 bundle patch：宿主从 profile 的 dsh.profile.bundles 加载本包时，
+# 这一层把插件自己的行插进 profile 插件树。
+#
+# 为什么必须包在 `- insert:` 里：裸写一条会被当成「给已有 id 打补丁」，id 不存在时静默丢弃。
+#
+# 六行 = 插件页「包含的组件」里那六项，能各自开/关（宿主 `declaredRows()` 就按本文件的行数算）：
+#   ① seeact          主插件：see / act / browser / gui 四个工具 + 浏览器半侧（版本卡 / 审批卡 /
+#                     「审阅 PPT」按钮 / 小窗胶囊 / 门胶囊）。不列任何组件技能，也不列知识包。
+#   ② seeact-ppt      「PPT 制作」（2.14.0 合并）：`/ppt` 技能 + 审阅面七条同源路由。
+#                     关掉 = 技能从清单里消失、七条 `/review/*` 全 404、那颗按钮自己藏。
+#   ③ seeact-manual   「操作手册」：`/kingdee-manual` + `/manual-shot` 两条技能。
+#   ④ seeact-kingdee  「金蝶」（2.15.0）：BOS 建单 / BOS 设计器驱动 / kdpkg 打包 / 客户端点准 四条技能。
+#   ⑤ seeact-kb       「知识包」（2.15.0）：`kb-<包名>` 十二个场景索引伪技能（没有文件技能）。
+#   ⑥ seeact-dev      「开发方法论」（2.16.0）：需求拆解 / TDD / 诊断 / 评审 / PR / 回顾 / handoff 共 25 条通用工作流。
+#
+# 组件行只提供「自己那几个技能」：主插件行的 provider 排掉了归属组件的名字（真源在
+# `src\skills.mjs` 的 `SKILL_COMPONENTS`），知识包也由主插件行 `kb: false` 让给第 ⑤ 行，
+# 所以关掉组件后技能不会还被主插件列着。
+#
+# 工具（gui 入口 + see / act / browser 三通道）由 src/index.js 在 apply 时注册；本行不写 config，
+# 默认值全在 src/config.js 的 Config schema 里（插件页「组件行 → 配置」改，保存即时生效）。
+- insert:
+    # 主插件：三个工具 + 浏览器半侧。
+    - id: seeact
+      name: dsh-stiger-SeeAct
+    # 组件「PPT 制作」（2.14.0 由原来的 `seeact-review` 一行扩成）：技能 + 审阅面。
+    # 行名带子路径 → 宿主不会给这一行读包内 `dsh.client`，浏览器半侧仍由上面那行提供，这是有意的。
+    - id: seeact-ppt
+      name: dsh-stiger-SeeAct/ppt
+    # 组件「操作手册」（2.14.0）：纯技能组件，不挂路由。
+    - id: seeact-manual
+      name: dsh-stiger-SeeAct/manual
+    # 组件「金蝶」（2.15.0）：四条金蝶干活技能，不挂路由。
+    - id: seeact-kingdee
+      name: dsh-stiger-SeeAct/kingdee
+    # 组件「知识包」（2.15.0）：`kb-<包名>` 伪技能 + kb_scene；配置远程知识源后增加 kb_catalog / kb_search 与远程包（票 07）；仅远程模式打开后只列/只取远程包，本机与预置包不参与（票 10）。
+    - id: seeact-kb
+      name: dsh-stiger-SeeAct/kb
+    # 组件「开发方法论」（2.16.0，第三刀）：25 条通用开发工作流，不挂路由。
+    - id: seeact-dev
+      name: dsh-stiger-SeeAct/dev

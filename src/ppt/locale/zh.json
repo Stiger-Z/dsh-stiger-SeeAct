@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "PPT 制作",
+    "description": "做 PPT 和审 PPT 是一条链：/ppt 技能管内容 → HTML 版式 → 编译成原生 .pptx → 改稿；输入框下方「审阅 PPT」让人点住一句话写「改成什么」，清单落到 _review\\feedback.json。关掉这一项，技能从清单里消失、审阅按钮自己藏。"
+  }
+}

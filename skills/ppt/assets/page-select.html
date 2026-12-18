@@ -1,0 +1,1052 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PPT 页选区</title>
+<style>
+  :root {
+    --bg: #16181d;
+    --panel: #1d2026;
+    --line: #2b2f37;
+    --text: #e6e8ec;
+    --dim: #9aa1ad;
+    --accent: #4c8dff;
+    --accent-soft: rgba(76, 141, 255, .16);
+    --warn: #e5a13a;
+    --bad: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: 13px/1.6 "Microsoft YaHei", -apple-system, system-ui, sans-serif;
+    display: flex; flex-direction: column;
+  }
+  header {
+    padding: 10px 14px; border-bottom: 1px solid var(--line);
+    display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap;
+  }
+  header h1 { font-size: 14px; margin: 0; font-weight: 600; }
+  header .meta { color: var(--dim); font-size: 12px; }
+  main { flex: 1; display: flex; min-height: 0; }
+
+  /* 左：页列表（缩略图 + 每页「整页」「框选」） */
+  aside.pages {
+    width: 148px; flex: none; overflow-y: auto;
+    border-right: 1px solid var(--line); padding: 8px; background: var(--panel);
+  }
+  .card { margin: 0 0 10px; padding: 0; border: 1px solid transparent; border-radius: 6px; }
+  .card[aria-current="true"] { border-color: var(--accent); }
+  .card .shot {
+    display: block; width: 100%; padding: 0; border: 0; background: none; cursor: pointer;
+    position: relative; overflow: hidden; border-radius: 5px;
+  }
+  .card .shot img, .card .shot .ph {
+    display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover;
+    background: #0f1115; border-radius: 5px;
+  }
+  .card .shot .ph { display: flex; align-items: center; justify-content: center; color: var(--dim); font-size: 11px; }
+  .card .shot .no {
+    position: absolute; left: 4px; top: 4px; background: rgba(0,0,0,.66); color: #fff;
+    font-size: 10px; line-height: 1; padding: 3px 4px; border-radius: 3px;
+  }
+  .card .acts { display: flex; gap: 4px; margin-top: 4px; }
+  .card .acts button {
+    flex: 1; background: none; border: 1px solid var(--line); color: var(--dim);
+    border-radius: 4px; padding: 2px 0; font: inherit; font-size: 11px; cursor: pointer;
+  }
+  .card .acts button:hover { color: var(--text); border-color: var(--accent); }
+
+  /* 中：画布 + 输入 */
+  section.stage-area { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 12px; gap: 10px; }
+  /* 画布自己按「16:9 塞满可用高度」算尺寸（fitStage）：用 max-height:52vh 时下半截会空一块，
+     输入行就悬在中间（用户 2026-12-09 指着截图问「字放这么靠上是什么原因」）。
+     放大后画布会超出窗口：换成滚动容器 + margin:auto 居中（内容比窗口大时贴左上，滚得到全图）。 */
+  .stage-wrap { flex: 1; min-height: 0; display: flex; overflow: auto; }
+  .stage {
+    position: relative; flex: none; margin: auto;
+    background: #0f1115; border-radius: 6px; overflow: hidden;
+  }
+  .stage img { display: block; width: 100%; height: 100%; object-fit: contain; }
+  .stage .empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--dim); }
+  /* 这条不能省：上面的 display:flex 优先级高于 UA 的 [hidden]{display:none}，
+     漏了它「还没有预览图」会一直压在图上（实测截图里就是这样）。 */
+  .stage .empty[hidden] { display: none; }
+  .hit {
+    position: absolute; border: 1px solid rgba(76, 141, 255, .35); border-radius: 2px;
+    cursor: pointer; transition: background .12s, border-color .12s;
+  }
+  .hit:hover { background: var(--accent-soft); border-color: var(--accent); }
+  .hit[data-on="1"] { background: var(--accent-soft); border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .hit b {
+    position: absolute; left: -1px; top: -1px; background: var(--accent); color: #fff;
+    font-size: 9px; line-height: 1; padding: 2px 3px; border-radius: 2px 0 2px 0;
+  }
+  .stage[data-mode="rect"] { cursor: crosshair; }
+  /* 拖框要一眼看得见（用户原话「框选看不见框选的地方」）：亮边 + 淡填充 + 外发光。 */
+  .marquee {
+    position: absolute; pointer-events: none; border-radius: 2px;
+    border: 2px solid var(--accent);
+    background: rgba(76, 141, 255, .22);
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, .55), 0 0 14px rgba(76, 141, 255, .45);
+  }
+  /* 松手后留下的选区框：不点掉就一直看得见，右侧清单也知道「就是这块」。 */
+  .selrect {
+    position: absolute; pointer-events: none; border-radius: 2px;
+    border: 2px solid var(--accent);
+    background: rgba(76, 141, 255, .14);
+    box-shadow: 0 0 0 1px rgba(0, 0, 0, .5);
+  }
+  .selrect b {
+    position: absolute; left: -2px; top: -18px; white-space: nowrap;
+    background: var(--accent); color: #fff; font-size: 10px; line-height: 1;
+    padding: 3px 5px; border-radius: 2px;
+  }
+  .stage[data-whole="1"]::after {
+    content: ''; position: absolute; inset: 0; pointer-events: none;
+    border: 2px solid var(--accent); border-radius: 6px;
+    box-shadow: inset 0 0 0 2px rgba(76, 141, 255, .18);
+  }
+  /* 点空白处：画一个准星点，让「点在哪儿了」看得见。 */
+  .pin {
+    position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px;
+    border: 2px solid var(--accent); border-radius: 50%;
+    background: rgba(76, 141, 255, .35); pointer-events: none;
+    box-shadow: 0 0 0 3px rgba(76, 141, 255, .18);
+  }
+  .dock { flex: none; display: flex; flex-direction: column; gap: 8px; }
+  .pick {
+    display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: 6px;
+  }
+  .pick .who { flex: none; color: var(--dim); font-size: 12px; padding-top: 4px; max-width: 34%; }
+  .pick .who b { color: var(--text); font-weight: 600; }
+  .pick input {
+    flex: 1; min-width: 0; background: #0f1115; color: var(--text);
+    border: 1px solid var(--line); border-radius: 4px; padding: 6px 8px; font: inherit;
+  }
+  .pick input:focus { outline: none; border-color: var(--accent); }
+  .pick .btn {
+    flex: none; border: 0; border-radius: 4px; padding: 6px 12px; font: inherit; cursor: pointer;
+    background: var(--accent); color: #fff;
+  }
+  .pick .btn.ghost { background: none; border: 1px solid var(--line); color: var(--dim); }
+  .pick .btn[disabled] { opacity: .45; cursor: default; }
+  .stage-hint { color: var(--dim); font-size: 12px; min-height: 18px; }
+  /* 常用说法：一点就落进输入框，省得每次手打「字号大一点」。 */
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .chips .lead { color: var(--dim); font-size: 11px; }
+  .chip {
+    border: 1px solid var(--line); background: none; color: var(--dim); border-radius: 999px;
+    padding: 3px 9px; font: inherit; font-size: 11px; cursor: pointer;
+  }
+  .chip:hover { color: var(--text); border-color: var(--accent); }
+  .nav { display: flex; gap: 8px; align-items: center; color: var(--dim); font-size: 12px; flex-wrap: wrap; }
+  .nav button {
+    border: 1px solid var(--line); background: none; color: var(--dim);
+    border-radius: 4px; padding: 2px 8px; font: inherit; cursor: pointer;
+  }
+  .nav button:hover { color: var(--text); border-color: var(--accent); }
+  .nav button[disabled] { opacity: .4; cursor: default; }
+  .nav .size { margin-left: auto; }
+  .nav .view { display: flex; gap: 4px; align-items: center; }
+  .nav .view button { min-width: 26px; padding: 2px 6px; text-align: center; }
+  .nav .view .pct { min-width: 46px; font-variant-numeric: tabular-nums; }
+  /* 全屏：只留画布和底部操作条，页头 / 左右两栏收起，画布占满屏幕。 */
+  body.is-full header,
+  body.is-full aside.pages,
+  body.is-full aside.notes { display: none; }
+  body.is-full .stage-area { padding: 12px 16px; }
+
+  /* 右：你的意见 */
+  aside.notes {
+    width: 300px; flex: none; display: flex; flex-direction: column;
+    border-left: 1px solid var(--line); background: var(--panel);
+  }
+  .ahead {
+    display: flex; align-items: baseline; gap: 8px;
+    padding: 10px 12px; border-bottom: 1px solid var(--line);
+  }
+  .ahead b { font-size: 13px; }
+  .ahead .hint { color: var(--dim); font-size: 12px; margin-left: auto; }
+  .alist { flex: 1; min-height: 0; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+  .row {
+    display: flex; gap: 6px; align-items: flex-start; padding: 6px 8px;
+    background: #171a20; border: 1px solid var(--line); border-radius: 5px;
+  }
+  .row .t { flex: 1; min-width: 0; }
+  .row .t .p { color: var(--dim); font-size: 11px; }
+  .row .t .q { color: var(--text); overflow-wrap: anywhere; }
+  .row .t .a { color: var(--accent); overflow-wrap: anywhere; }
+  .row .ops { flex: none; display: flex; gap: 2px; }
+  .row .ops button {
+    background: none; border: 1px solid transparent; border-radius: 3px;
+    color: var(--dim); cursor: pointer; font: inherit; font-size: 12px; padding: 1px 5px;
+  }
+  .row .ops button:hover { color: var(--text); border-color: var(--line); }
+  .row .ops button.del:hover { color: var(--bad); }
+  .row[data-editing="1"] { border-color: var(--accent); }
+  .afoot { border-top: 1px solid var(--line); padding: 8px 10px; display: flex; gap: 8px; align-items: center; }
+  .afoot .state { flex: 1; color: var(--dim); font-size: 12px; }
+  .afoot button { border-radius: 5px; padding: 6px 10px; font: inherit; cursor: pointer; }
+  .afoot .ghost { background: none; border: 1px solid var(--line); color: var(--dim); }
+  .afoot .primary { background: var(--accent); color: #fff; border: 0; }
+  .afoot .primary[disabled] { opacity: .45; cursor: default; }
+  .empty-tip { color: var(--dim); padding: 14px; text-align: center; }
+  .toast {
+    position: fixed; left: 50%; bottom: 64px; transform: translateX(-50%);
+    background: #2a2f38; border: 1px solid var(--line); color: var(--text);
+    padding: 8px 14px; border-radius: 6px; font-size: 12px; max-width: 80vw;
+  }
+  .toast[hidden] { display: none; }
+  .toast.bad { border-color: #7a2b2b; color: #ffbdbd; }
+</style>
+</head>
+<body>
+<header>
+  <h1>PPT 页选区</h1>
+  <span class="meta" id="meta"></span>
+</header>
+<main>
+  <aside class="pages" id="pages"></aside>
+  <section class="stage-area">
+    <div class="stage-wrap"><div class="stage" id="stage"><div class="empty" id="stageEmpty">还没有预览图</div></div></div>
+    <div class="dock">
+      <div class="stage-hint" id="stageHint"></div>
+      <div class="pick">
+        <div class="who" id="who">点一页上的文字，或拖一个框</div>
+        <input id="change" type="text" autocomplete="off" placeholder="这里改成什么？">
+        <button class="btn" id="confirm" type="button" disabled>确认</button>
+        <button class="btn ghost" id="cancel" type="button" hidden>取消</button>
+      </div>
+      <div class="chips" id="chips"><span class="lead">常用说法</span></div>
+      <div class="nav">
+        <button id="prev" type="button" title="上一页">‹ 上一页</button>
+        <span id="navAt">第 1 页</span>
+        <button id="next" type="button" title="下一页">下一页 ›</button>
+        <span class="size" id="stageSize"></span>
+        <div class="view" role="group" aria-label="缩放与全屏">
+          <button id="zoomOut" type="button" title="缩小（Ctrl+滚轮向下 / 按 -）" aria-label="缩小">−</button>
+          <button id="zoomPct" type="button" class="pct" title="点一下回到适应窗口（100%）">100%</button>
+          <button id="zoomIn" type="button" title="放大（Ctrl+滚轮向上 / 按 +）" aria-label="放大">＋</button>
+          <button id="zoomFit" type="button" title="适应窗口（按 0）">适应</button>
+          <button id="fullscreen" type="button" title="全屏（按 F）" aria-pressed="false">全屏</button>
+        </div>
+      </div>
+    </div>
+  </section>
+  <aside class="notes">
+    <div class="ahead"><b>你的意见</b><span class="hint">共 <span id="count">0</span> 条</span></div>
+    <div class="alist" id="list"></div>
+    <div class="afoot">
+      <span class="state" id="state"></span>
+      <button class="ghost" id="clear" type="button">清空</button>
+      <button class="primary" id="submit" type="button" disabled>提交给模型</button>
+    </div>
+  </aside>
+</main>
+<div class="toast" id="toast" hidden></div>
+
+{{REVIEW_BRIDGE}}
+
+<script>
+(function () {
+  'use strict';
+
+  var state = {
+    manifest: null,
+    layout: null,
+    page: 1,
+    hits: [],          // 当前页的文字框（点选）
+    picked: null,      // {kind:'text'|'blank'|'rect'|'page', text, rect:{x,y,w,h} 百分比}
+    items: [],         // {page, kind, text, change, rect}
+    editing: -1,       // 正在改第几条；-1 = 新增
+    drag: null,
+    bridge: null,
+    busy: false,
+    zoom: 100,         // 相对「适应窗口」的百分比：100 = 整页放进窗口
+  };
+
+  function $(sel) { return document.querySelector(sel); }
+
+  function toast(text, bad) {
+    var el = $('#toast');
+    el.textContent = text;
+    el.classList.toggle('bad', Boolean(bad));
+    el.hidden = false;
+    clearTimeout(toast.timer);
+    toast.timer = setTimeout(function () { el.hidden = true; }, 3600);
+  }
+
+  /* 唤醒回执 → 一句人话。宿主把「到底有没有叫醒模型」写在回执里
+     （state：in-turn 真进了这一轮 / queued 排队 / duplicate 之前已送达 /
+     file-only 只落了盘没有会话 id），失败会直接 throw。
+     以前这里不看回执，文件落了就报「已提交」—— 静默丢唤醒。
+     见行插件（2.13.0）的宿主就是 file-only：不能说「模型收到」，要说清下一步。 */
+  function wakeWords(receipt) {
+    var st = receipt && receipt.state ? String(receipt.state) : '';
+    if (st === 'in-turn') return '模型已经收到';
+    if (st === 'queued') return '已排队等模型';
+    if (st === 'duplicate' || (receipt && receipt.duplicate)) return '之前已送达，本次不重复唤醒';
+    if (st === 'file-only') return '已落盘，回到对话里说一声「按意见改」';
+    if (st === 'undelivered') return '没叫醒模型，回到对话里说一声';
+    return '模型收到（未细说）';
+  }
+
+  function short(text, n) {
+    var s = String(text == null ? '' : text).replace(/\s+/g, ' ').trim();
+    return s.length > n ? s.slice(0, n - 1) + '…' : s;
+  }
+
+  /* 一页的文本框：html2pptx 的 layout 是 `{pages:[{w,h,items}]}`，单位 CSS px；
+     预览那份是 `{slides:[{page,boxes}]}`，单位 pt。manifest 里写死了用哪种、画布多大。 */
+  function pageBoxes(pageNo) {
+    var lay = state.layout;
+    if (!lay) return [];
+    if (Array.isArray(lay.pages)) {
+      var page = lay.pages[pageNo - 1];
+      var items = (page && Array.isArray(page.items)) ? page.items : [];
+      var out = [];
+      items.forEach(function (item) {
+        if (!item || item.k !== 'text') return;
+        var runs = Array.isArray(item.runs) ? item.runs : [];
+        var text = runs.map(function (r) { return r && r.br ? '\n' : String((r && r.t) || ''); }).join('').replace(/\s+/g, ' ').trim();
+        if (!text) return;
+        out.push({ text: text, left: Number(item.x) || 0, top: Number(item.y) || 0, width: Number(item.w) || 0, height: Number(item.h) || 0 });
+      });
+      return out;
+    }
+    var slide = (Array.isArray(lay.slides) ? lay.slides : []).filter(function (s) { return Number(s && s.page) === pageNo; })[0];
+    if (!slide) return [];
+    return (Array.isArray(slide.boxes) ? slide.boxes : []).map(function (b) {
+      return { text: String(b.text || ''), left: Number(b.left) || 0, top: Number(b.top) || 0, width: Number(b.width) || 0, height: Number(b.height) || 0 };
+    });
+  }
+
+  function canvasSize() {
+    return {
+      w: Number(state.manifest && state.manifest.width) || 1280,
+      h: Number(state.manifest && state.manifest.height) || 720,
+    };
+  }
+
+  /** 画布上一点 → 百分比。 */
+  function pointPct(event) {
+    var stage = $('#stage');
+    var box = stage.getBoundingClientRect();
+    if (!box.width || !box.height) return { x: 0, y: 0 };
+    return {
+      x: Math.max(0, Math.min(100, (event.clientX - box.left) / box.width * 100)),
+      y: Math.max(0, Math.min(100, (event.clientY - box.top) / box.height * 100)),
+    };
+  }
+
+  /** 画布按「16:9 塞满可用高度」定尺寸：宽高一起算，图片不留黑边，文字框的百分比才对得上图。
+      state.zoom 是相对「适应窗口」的百分比（100 = 整页放进窗口）：放大后画布超出窗口，滚着看细节，
+      文字框 / 选区 / 拖框都按画布百分比定位，放大后仍然对得上图。 */
+  function fitStage() {
+    var wrap = document.querySelector('.stage-wrap');
+    var stage = $('#stage');
+    if (!wrap || !stage) return;
+    var size = canvasSize();
+    var ratio = size.w / size.h;
+    var box = wrap.getBoundingClientRect();
+    var width = Math.max(160, Math.min(Math.max(160, box.width), Math.max(90, box.height) * ratio));
+    var height = width / ratio;
+    var zoom = Math.max(50, Math.min(400, Number(state.zoom) || 100)) / 100;
+    stage.style.width = Math.round(width * zoom) + 'px';
+    stage.style.height = Math.round(height * zoom) + 'px';
+    var tag = $('#stageSize');
+    if (tag) tag.textContent = '画布 ' + size.w + '×' + size.h;
+    var pct = $('#zoomPct');
+    if (pct) {
+      pct.textContent = Math.round(zoom * 100) + '%';
+      pct.title = '当前缩放 ' + Math.round(zoom * 100) + '%（100% = 整页放进窗口）：点一下回到适应窗口';
+    }
+  }
+
+  var ZOOM_STEPS = [50, 67, 75, 90, 100, 125, 150, 175, 200, 250, 300, 400];
+
+  /** 设缩放：视口中心落在画布上的那一点保持不动（放大后不会一下跳到左上角）。 */
+  function setZoom(percent) {
+    var wrap = document.querySelector('.stage-wrap');
+    var stage = $('#stage');
+    var next = Math.max(50, Math.min(400, Math.round(Number(percent) || 100)));
+    if (!wrap || !stage || next === state.zoom) return;
+    var before = stage.getBoundingClientRect();
+    var view = wrap.getBoundingClientRect();
+    var cx = before.width > 0 ? (view.left + view.width / 2 - before.left) / before.width : 0.5;
+    var cy = before.height > 0 ? (view.top + view.height / 2 - before.top) / before.height : 0.5;
+    state.zoom = next;
+    fitStage();
+    var after = stage.getBoundingClientRect();
+    wrap.scrollLeft += (after.left + after.width * cx) - (view.left + view.width / 2);
+    wrap.scrollTop += (after.top + after.height * cy) - (view.top + view.height / 2);
+  }
+
+  function stepZoom(dir) {
+    var cur = Number(state.zoom) || 100;
+    if (dir > 0) {
+      var up = ZOOM_STEPS.filter(function (v) { return v > cur; })[0];
+      setZoom(up === undefined ? 400 : up);
+      return;
+    }
+    var lower = ZOOM_STEPS.filter(function (v) { return v < cur; });
+    setZoom(lower.length ? lower[lower.length - 1] : 50);
+  }
+
+  function fullscreenEl() {
+    return document.fullscreenElement || document.webkitFullscreenElement || null;
+  }
+
+  function syncFullscreenUi() {
+    var on = document.body.classList.contains('is-full');
+    var btn = $('#fullscreen');
+    if (!btn) return;
+    btn.textContent = on ? '退出全屏' : '全屏';
+    btn.title = on ? '退出全屏（按 F 或 Esc）' : '全屏（按 F）';
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
+  function setFullscreenUi(on) {
+    document.body.classList.toggle('is-full', on);
+    syncFullscreenUi();
+    fitStage();
+  }
+
+  /** 进全屏：真的全屏（requestFullscreen）拿不到时（外层没放行全屏权限）至少把弹窗里的页面铺满。 */
+  function toggleFullscreen() {
+    if (document.body.classList.contains('is-full')) {
+      if (fullscreenEl() && typeof document.exitFullscreen === 'function') {
+        var leaving = document.exitFullscreen();
+        if (leaving && typeof leaving.catch === 'function') leaving.catch(function () {});
+      }
+      setFullscreenUi(false);
+      return;
+    }
+    setFullscreenUi(true);
+    var root = document.documentElement;
+    var request = root.requestFullscreen || root.webkitRequestFullscreen;
+    if (typeof request !== 'function') return;
+    try {
+      var pending = request.call(root);
+      if (pending && typeof pending.catch === 'function') pending.catch(function () { /* 权限不放行：保留铺满弹窗的形态 */ });
+    } catch (error) {
+      /* 同上 */
+    }
+  }
+
+  /** 把「当前选中的地方」画在画布上：框选 → 亮框 + 标签；空白 → 一个圆点；整页 → 整圈描边。
+      以前松手就把拖影删了，界面上看不出「到底选的是哪一块」（用户 2026-12-09 指出的）。 */
+  function drawSel() {
+    var stage = $('#stage');
+    stage.querySelectorAll('.selrect, .pin').forEach(function (el) { el.remove(); });
+    stage.dataset.whole = '0';
+    var picked = state.picked;
+    if (!picked) return;
+    if (picked.kind === 'page') { stage.dataset.whole = '1'; return; }
+    var rect = picked.rect;
+    if (!rect) return;
+    if (!rect.w || !rect.h) {
+      var pin = document.createElement('div');
+      pin.className = 'pin';
+      pin.style.left = rect.x + '%';
+      pin.style.top = rect.y + '%';
+      stage.appendChild(pin);
+      return;
+    }
+    var box = document.createElement('div');
+    box.className = 'selrect';
+    box.style.left = rect.x + '%';
+    box.style.top = rect.y + '%';
+    box.style.width = rect.w + '%';
+    box.style.height = rect.h + '%';
+    var tag = document.createElement('b');
+    tag.textContent = (picked.kind === 'rect' ? '选区 ' : '空白处 ') + pctText(rect);
+    box.appendChild(tag);
+    stage.appendChild(box);
+  }
+
+  function drawStage() {
+    var stage = $('#stage');
+    var empty = $('#stageEmpty');
+    var shot = (state.manifest && state.manifest.pages[state.page - 1] || {}).image;
+    state.hits = [];
+    stage.querySelectorAll('.hit, .selrect, .pin').forEach(function (el) { el.remove(); });
+    stage.dataset.whole = '0';
+    var img = stage.querySelector('img');
+    if (!shot) {
+      if (img) img.remove();
+      if (empty) empty.hidden = false;
+      drawSel();
+      return;
+    }
+    if (empty) empty.hidden = true;
+    if (!img) {
+      img = document.createElement('img');
+      img.alt = '';
+      stage.insertBefore(img, stage.firstChild);
+    }
+    state.bridge.asset(shot, { v: String(state.manifest.stamp || '') }).then(function (url) { img.src = url; });
+    img.onerror = function () { img.removeAttribute('src'); if (empty) { empty.hidden = false; empty.textContent = '这一页的图没读到：' + shot; } };
+
+    var size = canvasSize();
+    var boxes = pageBoxes(state.page);
+    boxes.forEach(function (b, i) {
+      if (b.width < 12 || b.height < 8) return;
+      var left = Math.max(0, Math.min(100, b.left / size.w * 100));
+      var top = Math.max(0, Math.min(100, b.top / size.h * 100));
+      var wid = Math.max(0.6, Math.min(100 - left, b.width / size.w * 100));
+      var hei = Math.max(0.6, Math.min(100 - top, b.height / size.h * 100));
+      var el = document.createElement('div');
+      el.className = 'hit';
+      el.style.left = left + '%';
+      el.style.top = top + '%';
+      el.style.width = wid + '%';
+      el.style.height = hei + '%';
+      el.title = short(b.text, 80);
+      var no = document.createElement('b');
+      no.textContent = String(i + 1);
+      el.appendChild(no);
+      el.addEventListener('click', function (event) {
+        event.stopPropagation();
+        // 刚从「在文字框上拖框」松手：这次 click 是拖动的尾巴，不是点选。
+        if (Date.now() - (state.lastDragAt || 0) < 300) return;
+        pickBox(i, b, { x: left, y: top, w: wid, h: hei });
+      });
+      stage.appendChild(el);
+      state.hits.push({ el: el, box: b });
+    });
+    drawSel();
+    fitStage();
+  }
+
+  function markPicked(index) {
+    state.hits.forEach(function (hit, i) { hit.el.dataset.on = i === index ? '1' : '0'; });
+  }
+
+  /** 选中一个文字框；rect 是百分比（提交时按它说话，宿主不用再算）。 */
+  function pickBox(index, box, rect) {
+    state.picked = { kind: 'text', text: box.text, rect: rect };
+    state.editing = -1;
+    markPicked(index);
+    $('#who').innerHTML = '第 ' + state.page + ' 页 · <b>' + short(box.text, 26) + '</b>';
+    $('#change').placeholder = '这句改成什么？';
+    $('#change').value = '';
+    $('#confirm').disabled = false;
+    $('#cancel').hidden = true;
+    $('#confirm').textContent = '确认';
+    drawSel();
+    $('#change').focus();
+  }
+
+  /** 拖框结束。太小的拖影当「点空白」处理。 */
+  function pickRect(rect) {
+    state.picked = { kind: 'rect', text: '框选区域', rect: rect };
+    state.editing = -1;
+    markPicked(-1);
+    $('#who').innerHTML = '第 ' + state.page + ' 页 · <b>选区 ' +
+      pctText(rect) + '</b>';
+    $('#change').placeholder = '这块要改成什么？';
+    $('#change').value = '';
+    $('#confirm').disabled = false;
+    $('#cancel').hidden = true;
+    $('#confirm').textContent = '确认';
+    drawSel();
+    $('#change').focus();
+  }
+
+  function pickBlank(point) {
+    state.picked = { kind: 'blank', text: '空白处', rect: { x: point.x, y: point.y, w: 0, h: 0 } };
+    state.editing = -1;
+    markPicked(-1);
+    $('#who').innerHTML = '第 ' + state.page + ' 页 · <b>空白处 ' + pctText(state.picked.rect) + '</b>';
+    $('#change').placeholder = '这里加什么？';
+    $('#change').value = '';
+    $('#confirm').disabled = false;
+    $('#cancel').hidden = true;
+    $('#confirm').textContent = '确认';
+    drawSel();
+    $('#change').focus();
+  }
+
+  function pickPage(pageNo) {
+    state.page = pageNo;
+    state.picked = { kind: 'page', text: '整页（第 ' + pageNo + ' 页）', rect: null };
+    state.editing = -1;
+    drawPages();
+    drawStage();
+    $('#who').innerHTML = '第 ' + pageNo + ' 页 · <b>整页</b>';
+    $('#change').placeholder = '整页要改成什么？';
+    $('#change').value = '';
+    $('#confirm').disabled = false;
+    $('#cancel').hidden = true;
+    $('#confirm').textContent = '确认';
+    drawSel();
+    $('#change').focus();
+  }
+
+  function pctText(rect) {
+    if (!rect) return '';
+    var parts = [rect.x, rect.y, rect.w, rect.h].map(function (v) { return Math.round(Number(v) || 0); });
+    return parts[0] + '%, ' + parts[1] + '%' + (parts[2] ? '，' + parts[2] + '%×' + parts[3] + '%' : '');
+  }
+
+  function itemText(item) {
+    if (item.kind === 'page') return '整页（第 ' + item.page + ' 页）';
+    if (item.kind === 'rect') return '选区 ' + pctText(item.rect);
+    if (item.kind === 'blank') return '空白处 ' + pctText(item.rect);
+    return '「' + short(item.text, 60) + '」';
+  }
+
+  function drawList() {
+    var list = $('#list');
+    list.textContent = '';
+    if (!state.items.length) {
+      var tip = document.createElement('div');
+      tip.className = 'empty-tip';
+      tip.textContent = '点文字、点空白、拖框选区，或点某一页的「整页」';
+      list.appendChild(tip);
+    }
+    state.items.forEach(function (item, i) {
+      var row = document.createElement('div');
+      row.className = 'row';
+      row.dataset.editing = i === state.editing ? '1' : '0';
+      var body = document.createElement('div');
+      body.className = 't';
+      var p = document.createElement('div');
+      p.className = 'p';
+      p.textContent = '第 ' + item.page + ' 页';
+      var q = document.createElement('div');
+      q.className = 'q';
+      q.textContent = itemText(item);
+      var a = document.createElement('div');
+      a.className = 'a';
+      a.textContent = '→ ' + changeText(item.change);
+      body.appendChild(p); body.appendChild(q); body.appendChild(a);
+      var ops = document.createElement('div');
+      ops.className = 'ops';
+      var edit = document.createElement('button');
+      edit.type = 'button';
+      edit.textContent = '修改';
+      edit.title = '回到输入框改这条';
+      edit.addEventListener('click', function () { startEdit(i); });
+      var del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'del';
+      del.textContent = '×';
+      del.title = '去掉这条';
+      del.addEventListener('click', function () {
+        state.items.splice(i, 1);
+        if (state.editing === i) resetPicker();
+        else if (state.editing > i) state.editing -= 1;
+        drawList();
+      });
+      ops.appendChild(edit); ops.appendChild(del);
+      row.appendChild(body); row.appendChild(ops);
+      list.appendChild(row);
+    });
+    $('#count').textContent = String(state.items.length);
+    $('#submit').disabled = !state.items.length || state.busy;
+    $('#submit').textContent = state.busy ? '提交中…' : '提交给模型';
+    if (state.editing >= 0 && state.items[state.editing]) {
+      $('#confirm').textContent = '保存修改';
+      $('#cancel').hidden = false;
+    }
+  }
+
+  function changeText(raw) {
+    var s = String(raw == null ? '' : raw).trim();
+    var stripped = s.replace(/^(改成|改为|换成|换成是|变成)\s*[:：]?\s*/, '').trim();
+    return stripped || s;
+  }
+
+  /** 人写要求时爱带「改成 / 改为」，而拼句里已经有「→ 改成」，去掉开头那个免得读成「改成 改成…」。 */
+  function batchText() {
+    var head = ['【PPT 页选区】共 ' + state.items.length + ' 条'];
+    var src = (state.manifest && (state.manifest.sourceAbs || state.manifest.source)) || '';
+    if (src) head.push('源稿：' + src);
+    var lines = state.items.map(function (item) {
+      return '第 ' + item.page + ' 页 · ' + itemText(item) + ' → 改成 ' + changeText(item.change);
+    });
+    return head.join('\n') + '\n' + lines.join('\n');
+  }
+
+  function startEdit(index) {
+    var item = state.items[index];
+    if (!item) return;
+    state.editing = index;
+    state.page = item.page;
+    state.picked = { kind: item.kind, text: item.text, rect: item.rect };
+    drawPages();
+    drawStage();
+    markPicked(-1);
+    $('#who').innerHTML = '第 ' + item.page + ' 页 · <b>' + short(itemText(item), 26) + '</b>';
+    $('#change').value = item.change;
+    $('#change').placeholder = '改成什么？';
+    drawSel();
+    $('#change').focus();
+    $('#confirm').disabled = false;
+    drawList();
+  }
+
+  function resetPicker() {
+    state.picked = null;
+    state.editing = -1;
+    markPicked(-1);
+    $('#who').textContent = '点一页上的文字，或拖一个框';
+    $('#change').placeholder = '这里改成什么？';
+    $('#change').value = '';
+    $('#confirm').disabled = true;
+    $('#confirm').textContent = '确认';
+    $('#cancel').hidden = true;
+    drawSel();
+  }
+
+  function confirmPick() {
+    var change = $('#change').value.trim();
+    if (!change) { toast('先写一句要改成什么'); $('#change').focus(); return; }
+    if (state.editing >= 0 && state.items[state.editing]) {
+      var at = state.editing;
+      state.items[at].change = change;
+      resetPicker();
+      drawList();
+      toast('第 ' + (at + 1) + ' 条改好了');
+      return;
+    }
+    if (!state.picked) { toast('先在页面上点一段文字，或拖一个框'); return; }
+    state.items.push({
+      page: state.page,
+      kind: state.picked.kind,
+      text: state.picked.text,
+      rect: state.picked.rect,
+      change: change,
+    });
+    resetPicker();
+    drawList();
+  }
+
+  function drawPages() {
+    var aside = $('#pages');
+    aside.textContent = '';
+    var pages = (state.manifest && state.manifest.pages) || [];
+    pages.forEach(function (info, i) {
+      var n = i + 1;
+      var card = document.createElement('div');
+      card.className = 'card';
+      card.setAttribute('aria-current', n === state.page ? 'true' : 'false');
+      var shot = document.createElement('button');
+      shot.type = 'button';
+      shot.className = 'shot';
+      shot.title = '看第 ' + n + ' 页';
+      var no = document.createElement('span');
+      no.className = 'no';
+      no.textContent = String(n);
+      shot.appendChild(no);
+      if (info.image) {
+        var img = document.createElement('img');
+        img.alt = '';
+        img.loading = 'lazy';
+        state.bridge.asset(info.image, { v: String(state.manifest.stamp || '') }).then(function (url) { img.src = url; });
+        img.onerror = function () { img.remove(); shot.appendChild(placeholder(n)); };
+        shot.appendChild(img);
+      } else {
+        shot.appendChild(placeholder(n));
+      }
+      shot.addEventListener('click', function () {
+        state.page = n;
+        state.picked = null;
+        state.editing = -1;
+        drawPages();
+        drawStage();
+        resetPicker();
+      });
+      var acts = document.createElement('div');
+      acts.className = 'acts';
+      var whole = document.createElement('button');
+      whole.type = 'button';
+      whole.textContent = '整页';
+      whole.title = '对第 ' + n + ' 页整页提意见';
+      whole.addEventListener('click', function () { pickPage(n); });
+      var box = document.createElement('button');
+      box.type = 'button';
+      box.textContent = '框选';
+      box.title = '在第 ' + n + ' 页上拖一个框，对框里的内容提意见';
+      box.addEventListener('click', function () {
+        state.page = n;
+        state.editing = -1;
+        state.picked = null;
+        drawPages();
+        drawStage();
+        resetPicker();
+        $('#stage').dataset.mode = 'rect';
+        $('#stageHint').textContent = '在页面上拖一个框，圈出要改的地方';
+      });
+      acts.appendChild(whole); acts.appendChild(box);
+      card.appendChild(shot); card.appendChild(acts);
+      aside.appendChild(card);
+    });
+    if (!pages.length) {
+      var tip = document.createElement('div');
+      tip.className = 'empty-tip';
+      tip.textContent = '没有页';
+      aside.appendChild(tip);
+    }
+    drawNav();
+    fitStage();
+    function placeholder(n) {
+      var d = document.createElement('div');
+      d.className = 'ph';
+      d.textContent = '第 ' + n + ' 页';
+      return d;
+    }
+  }
+
+  /* 提交成功后告诉外面那层弹窗「可以关了」：单独在新标签里打开时没有父窗口，什么都不做。 */
+  function tellParent(count) {
+    try {
+      if (window.parent && window.parent !== window) {
+        window.parent.postMessage({ type: 'seeact-review-submitted', count: count }, '*');
+      }
+    } catch (error) {
+      /* 跨窗口受限 / 没有父窗口：不影响已落盘的事实 */
+    }
+  }
+
+  async function submit() {
+    if (!state.items.length || state.busy) return;
+    state.busy = true;
+    drawList();
+    var text = batchText();
+    var payload = {
+      kind: 'ppt-page-select',
+      surfacedAt: new Date().toISOString(),
+      source: (state.manifest && state.manifest.source) || '',
+      layout: (state.manifest && state.manifest.layout) || '',
+      items: state.items.slice(),
+      text: text,
+    };
+    try {
+      if (state.manifest && state.manifest.feedbackCapable === false) {
+        // 没有 feedback 路径时只唤醒，别假装落盘了
+        var wokeOnly = await state.bridge.wake({ unit: 'deck', text: text });
+        toast('已提交·' + wakeWords(wokeOnly) + '（这个面没有落反馈文件）');
+      } else {
+        var receipt = await state.bridge.write(payload);
+        if (receipt && receipt.ok === false) throw new Error(receipt.error || '宿主没有落盘');
+        var woke = await state.bridge.wake({ unit: 'deck', text: text });
+        toast('已提交 ' + state.items.length + ' 条 · ' + wakeWords(woke));
+        $('#state').textContent = '已提交 ' + state.items.length + ' 条';
+        tellParent(state.items.length);
+      }
+      state.items = [];
+      state.busy = false;
+      drawList();
+    } catch (err) {
+      state.busy = false;
+      drawList();
+      toast('没提交成功：' + ((err && err.message) || err), true);
+    }
+  }
+
+  async function boot() {
+    var meta = $('#meta');
+    try {
+      if (!window.ReviewBridge) throw new Error('桥没注入（注入点没被宿主换掉）');
+      state.bridge = await window.ReviewBridge.connect();
+    } catch (err) {
+      meta.textContent = '打不开：' + ((err && err.message) || err);
+      $('#submit').disabled = true;
+      return;
+    }
+    try {
+      state.manifest = JSON.parse(await state.bridge.readText('_review/manifest.json'));
+    } catch (err) {
+      meta.textContent = '读不到 manifest.json：' + ((err && err.message) || err);
+      return;
+    }
+    try {
+      state.layout = JSON.parse(await state.bridge.readText(state.manifest.layout));
+    } catch (err) {
+      meta.textContent = '读不到 ' + state.manifest.layout + '：' + ((err && err.message) || err);
+      return;
+    }
+    var count = (state.manifest.pages || []).length;
+    var src = String(state.manifest.source || '').trim();
+    meta.textContent = [state.manifest.title || '', count + ' 页', src === '' ? '' : '源稿 ' + src]
+      .filter(function (part) { return part !== ''; })
+      .join(' · ');
+    drawPages();
+    drawStage();
+    drawList();
+    drawChips();
+    drawNav();
+    fitStage();
+  }
+
+  /* —— 常用说法：一点就落进输入框，省得每次手打「字号大一点」。 —— */
+  var PHRASES = ['字号再大一点', '换个配色', '删掉这一句', '加一个图标', '压缩到一行', '语气更直接'];
+  function drawChips() {
+    var box = $('#chips');
+    PHRASES.forEach(function (phrase) {
+      var chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'chip';
+      chip.textContent = phrase;
+      chip.addEventListener('click', function () {
+        var input = $('#change');
+        var cur = input.value.trim();
+        input.value = cur === '' ? phrase : cur + '，' + phrase;
+        input.focus();
+      });
+      box.appendChild(chip);
+    });
+  }
+
+  function drawNav() {
+    var pages = (state.manifest && state.manifest.pages) || [];
+    $('#navAt').textContent = '第 ' + state.page + ' / ' + Math.max(1, pages.length) + ' 页';
+    $('#prev').disabled = state.page <= 1;
+    $('#next').disabled = state.page >= pages.length;
+  }
+
+  function goPage(n) {
+    var pages = (state.manifest && state.manifest.pages) || [];
+    if (n < 1 || n > pages.length || n === state.page) return;
+    state.page = n;
+    state.picked = null;
+    state.editing = -1;
+    drawPages();
+    drawStage();
+    resetPicker();
+  }
+
+  /* —— 画布上的拖框：起在画布上、松开可能在画布外，所以 move/up 挂 window。
+     拖影只要超过 6px 就当框选，否则交给 click 处理成「点文字 / 点空白」。 —— */
+  var stageEl = $('#stage');
+  stageEl.addEventListener('mousedown', function (event) {
+    if (event.button !== 0) return;
+    // 从文字框里起手也要能拖框（老页面就是这样）：拖了就框选，没拖松手仍算点文字。
+    var start = pointPct(event);
+    state.drag = { start: start, marquee: null, moved: false };
+    event.preventDefault();
+  });
+  window.addEventListener('mousemove', function (event) {
+    var drag = state.drag;
+    if (!drag) return;
+    var now = pointPct(event);
+    var dx = Math.abs(now.x - drag.start.x);
+    var dy = Math.abs(now.y - drag.start.y);
+    var stageBox = stageEl.getBoundingClientRect();
+    if (!drag.moved && dx * stageBox.width / 100 < 6 && dy * stageBox.height / 100 < 6) return;
+    drag.moved = true;
+    if (!drag.marquee) {
+      drag.marquee = document.createElement('div');
+      drag.marquee.className = 'marquee';
+      stageEl.appendChild(drag.marquee);
+    }
+    var left = Math.min(drag.start.x, now.x);
+    var top = Math.min(drag.start.y, now.y);
+    drag.marquee.style.left = left + '%';
+    drag.marquee.style.top = top + '%';
+    drag.marquee.style.width = Math.abs(now.x - drag.start.x) + '%';
+    drag.marquee.style.height = Math.abs(now.y - drag.start.y) + '%';
+    drag.now = now;
+  });
+  window.addEventListener('mouseup', function (event) {
+    var drag = state.drag;
+    if (!drag) return;
+    state.drag = null;
+    if (drag.marquee) drag.marquee.remove();
+    stageEl.dataset.mode = '';
+    $('#stageHint').textContent = '';
+    if (drag.moved) {
+      var now = pointPct(event);
+      state.lastDragAt = Date.now();
+      pickRect({
+        x: Math.min(drag.start.x, now.x),
+        y: Math.min(drag.start.y, now.y),
+        w: Math.abs(now.x - drag.start.x),
+        h: Math.abs(now.y - drag.start.y),
+      });
+      return;
+    }
+    if (event.target.closest && event.target.closest('.hit')) return;
+    if (event.target !== stageEl && !(event.target.tagName === 'IMG' && event.target.parentNode === stageEl)) return;
+    pickBlank(pointPct(event));
+  });
+
+  $('#change').addEventListener('keydown', function (event) {
+    // 中文输入法组字中的回车不算提交（isComposing / 229 两条都要看）
+    if (event.key !== 'Enter') return;
+    if (event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    confirmPick();
+  });
+  $('#confirm').addEventListener('click', confirmPick);
+  $('#cancel').addEventListener('click', function () {
+    resetPicker();
+    drawList();
+  });
+  $('#submit').addEventListener('click', submit);
+  $('#prev').addEventListener('click', function () { goPage(state.page - 1); });
+  $('#next').addEventListener('click', function () { goPage(state.page + 1); });
+  $('#zoomOut').addEventListener('click', function () { stepZoom(-1); });
+  $('#zoomIn').addEventListener('click', function () { stepZoom(1); });
+  $('#zoomPct').addEventListener('click', function () { setZoom(100); });
+  $('#zoomFit').addEventListener('click', function () { setZoom(100); });
+  $('#fullscreen').addEventListener('click', toggleFullscreen);
+
+  /* 全屏只留画布区、左右两栏收起（真全屏拿不到时也铺满弹窗）；按 F 或 Esc 退出。 */
+  // Ctrl/⌘ + 滚轮缩放画布；普通滚轮就是滚动画布。
+  var wrapEl = document.querySelector('.stage-wrap');
+  if (wrapEl) {
+    wrapEl.addEventListener('wheel', function (event) {
+      if (!event.ctrlKey && !event.metaKey) return;
+      event.preventDefault();
+      stepZoom(event.deltaY < 0 ? 1 : -1);
+    }, { passive: false });
+  }
+
+  function typingTarget(target) {
+    if (!target || !target.tagName) return false;
+    var tag = target.tagName.toLowerCase();
+    return tag === 'input' || tag === 'textarea' || tag === 'select' || target.isContentEditable === true;
+  }
+
+  // 快捷键：+ / - 缩放、0 适应窗口、F 全屏（在输入框里打字时不抢）。
+  document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape' && document.body.classList.contains('is-full') && !fullscreenEl()) {
+      setFullscreenUi(false);
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey || typingTarget(event.target)) return;
+    if (event.key === '+' || event.key === '=') { event.preventDefault(); stepZoom(1); }
+    else if (event.key === '-' || event.key === '_') { event.preventDefault(); stepZoom(-1); }
+    else if (event.key === '0') { event.preventDefault(); setZoom(100); }
+    else if (event.key === 'f' || event.key === 'F') { event.preventDefault(); toggleFullscreen(); }
+  });
+
+  // 真全屏被浏览器退出（Esc / 系统手势）时，把界面收回弹窗里的样式。
+  document.addEventListener('fullscreenchange', function () {
+    if (!fullscreenEl() && document.body.classList.contains('is-full')) setFullscreenUi(false);
+    else fitStage();
+  });
+  document.addEventListener('webkitfullscreenchange', function () {
+    if (!fullscreenEl() && document.body.classList.contains('is-full')) setFullscreenUi(false);
+    else fitStage();
+  });
+  window.addEventListener('resize', fitStage);
+  $('#clear').addEventListener('click', function () {
+    if (!state.items.length) return;
+    state.items = [];
+    resetPicker();
+    drawList();
+    $('#state').textContent = '';
+  });
+  boot();
+})();
+</script>
+</body>
+</html>
