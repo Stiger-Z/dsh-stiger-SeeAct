@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Dev workflow",
+    "description": "The general software-development workflow (25 skills): turn an idea into a spec and tickets (to-spec / to-tickets / implement / implement-spec), TDD, diagnose hard bugs (diagnosing-bugs), code review, domain modeling, PRs, throwaway prototypes, research, retrospectives and handoffs (retro / handoff), grilling a plan (grill skills), triage. Turn this off to drop all 25 from the catalog; SeeAct's own on-machine skills (GUI work, UI changes, writing skills) stay in the main row and are unaffected."
+  }
+}
