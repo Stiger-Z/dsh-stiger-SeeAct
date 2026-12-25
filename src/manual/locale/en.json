@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Operating manuals",
+    "description": "Write customer operating manuals and their figures: /kingdee-manual writes one process per chapter, one step per figure, and runs the full pre-delivery checks; /manual-shot turns whole-window screenshots into numbered red boxes with captions and runs three levels of checking. Turning this off hides both skills from the model's list."
+  }
+}

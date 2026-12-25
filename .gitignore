@@ -1,0 +1,46 @@
+node_modules/
+*.log
+__pycache__/
+.DS_Store
+Thumbs.db
+temp/
+# 分发版打包产物（tools\build-dist.mjs 生成，含 zip 与离线 payload 缓存，都是构建件）
+dist/
+# 本机的兄弟工作区指针（一行绝对路径，tools\workspace.mjs 读它；换机器只改它，不进 git）
+.seeact-workspace
+# 运行期数据（0.21.0 起源码侧也落这里：data\tmp 截图、data\agent.json、试用到授权文件）
+data/
+# 窗口壳子（0.24.0）的 obj 是纯中间产物（含绝对路径/时间戳，逐次都变）；bin 里那 5 个产物**要进 git**，
+# 独立版仓 clone 下来才不用为了打包先装 .NET SDK。
+installer/shell/obj/
+# 授权软件那边同理（0.50.0 起壳子源码进 git：Program.cs + csproj + manifest 三份，产物由 build-keygen 生成）
+installer/keygen-shell/obj/
+installer/keygen-shell/bin/
+# 随包的 ffmpeg（2026-11-16 用户拍板「不要踢出插件包」）：105 MB 的二进制**留在包内**（插件包与封条包都带，
+# 断网开箱可用），但**不进 git** —— 单文件 100 MB 一进历史就永久占着，每次 clone 都要拉。
+# 从 git clone 的机器跑一次 `tools\install-ffmpeg.ps1 -From <ffmpeg.exe>` 即可（插件会自动认 `vendor\ffmpeg\`）。
+# 真要让它跟着 git 走：CodeArts 免费版单文件推送上限 200 MB、单仓 1 GB（本仓 .git 约 12 MB），推得上去；
+# 这条要用户拍板，别自己改。
+vendor/ffmpeg/ffmpeg.exe
+# 随包的认字件（0.51.0）：PP-OCRv6_small 两个 ONNX（29.7 MB）+ ONNX Runtime 精简运行时（31.5 MB）≈ 61 MB。
+# 与 ffmpeg 同一条口径：**留在包内**（插件包、封条包、独立版都带，断网开箱就认得字），**不进 git**。
+# 从 clone 的机器跑一次 `tools\install-paddle-ocr.ps1 -From <另一台机器的 vendor\paddle-ocr>`；
+# README.md（来源/版本/许可/怎么来）与 LICENSES\ 要进 git —— 分发的 GPL/MIT/Apache 义务靠它们。
+vendor/paddle-ocr/models/
+vendor/paddle-ocr/runtime/
+# 只读数据库驱动（0.77.0）：tedious + oracledb（thin）打成一个 4.2 MB 的 CJS bundle。
+# 与 ffmpeg / paddle-ocr 同一条口径：**留在包内**（插件包、封条包都带，客户机器不用装 ODBC / Oracle 客户端），**不进 git**。
+# 从 clone 的机器跑一次 `node tools\build-sql-drivers.mjs --from <有 tedious/oracledb 的目录>` 即可重建；
+# README.md 与 LICENSES\（57 个包的许可全文）要进 git —— 分发的 MIT/Apache 义务靠它们。
+vendor/sql-drivers/drivers.cjs
+# 随包 Node（2026-12-03）：账本 MCP server / 审阅台 / 外部 .mjs 脚本要一个不依赖客户机的运行时，
+# `vendor\node\node.exe`（官方 win-x64 单文件，83 MB）。与 ffmpeg / paddle-ocr 同一条口径：
+# **留在包内**（封条包与插件包都带，客户机不用装 Node）、**不进 git**；重建跑 `tools\install-node.ps1 -From <node.exe>`。
+# Node.js 的许可（MIT + 依赖许可）随包在 `vendor\node\LICENSE*`；README.md 写来源与版本，进 git。
+vendor/node/node.exe
+# 随包 Python（2026-12-03）：run_python 在客户机上必须能跑（代码不经过 shell，引号/中文/JSON 不用转义）。
+# `vendor\python\` 是 Python 3.12.10 embeddable + pip + openpyxl/python-docx/python-pptx/Pillow/lxml，
+# 装后 63.7 MB。**留在包内**、**不进 git**；README.md（来源/版本/怎么装包）与 LICENSE.txt（PSF）要进 git。
+vendor/python/*
+!vendor/python/README.md
+!vendor/python/LICENSE.txt
