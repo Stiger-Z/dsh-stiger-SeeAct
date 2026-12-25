@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "AiSeeAct",
+    "description": "Gives the agent screen perception and UI operation: screenshots, OCR, driving Windows windows by control, visible text or coordinates, and browser pages by selector or snapshot id. Tuned for the Kingdee client and BOS platform; ships operating-manual figures, a full PPT line (settle content → lay out in HTML → compile pptx → revise) with review, and Kingdee knowledge packs; what a first look at an unfamiliar app settles on is recorded automatically as a reusable skill. Enabled only when the screen or UI must be operated; on by default.",
+    "detail": "docs/DETAIL.md"
+  }
+}
