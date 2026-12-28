@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "PPT deck building",
+    "description": "Building a deck and reviewing it are one chain: the /ppt skill sets the content, lays it out in HTML, compiles a native .pptx and revises it; the Review PPT button under the composer lets a human click a sentence and say what it should become, recorded in _review\\feedback.json. Turning this off hides the skill and the button."
+  }
+}
