@@ -1,0 +1,25 @@
+{
+  "name": "见行（SeeAct）金蝶云星空桌面自动化",
+  "name_zh": "见行（SeeAct）金蝶云星空桌面自动化",
+  "name_en": "SeeAct for Kingdee",
+  "description": "金蝶云星空只读查单 + Windows 桌面自动化：只读查询金蝶单据与字段，操作本机 Windows 桌面应用。仅支持 Windows 与 WorkBuddy 本地任务。",
+  "description_zh": "金蝶云星空只读查单 + Windows 桌面自动化：只读查询金蝶单据与字段，操作本机 Windows 桌面应用。仅支持 Windows 与 WorkBuddy 本地任务。",
+  "description_en": "Read-only Kingdee Cloud queries and Windows desktop automation. Windows local tasks only.",
+  "source": "seeact-desktop",
+  "type": "mcp",
+  "auth_mode": "token",
+  "version": "1.0.2",
+  "minWorkbuddyVersion": "5.0.0",
+  "examples_zh": [
+    "只读查一下 2026 年 1 月的销售订单，列出单据编号、日期和金额",
+    "看看物料 BD_MATERIAL 有哪些字段，别猜字段名",
+    "只读看一下销售订单 SO-001 的完整内容",
+    "截个图看看当前金蝶客户端窗口"
+  ],
+  "examples_en": [
+    "Read-only: list January 2026 sales orders with bill number, date, and amount",
+    "Show the fields of material BD_MATERIAL instead of guessing field names",
+    "Read-only: view the full content of sales order SO-001",
+    "Take a screenshot of the current Kingdee client window"
+  ]
+}

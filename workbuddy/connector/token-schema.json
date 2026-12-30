@@ -1,0 +1,56 @@
+{
+  "title": "金蝶云星空连接配置（可选）",
+  "title_en": "Kingdee Cloud connection (optional)",
+  "description": "填写本机可访问的金蝶云星空 WebAPI 服务地址与只读账号信息。凭证仅存储在本机 ~/.workbuddy 目录下，只用于本机连接器的只读查询。全部字段可留空：留空时桌面工具照常可用，金蝶只读工具会提示先补全。",
+  "description_en": "Enter the Kingdee Cloud WebAPI URL and read-only account details reachable from this computer. Credentials are stored only on this computer under ~/.workbuddy and are used only for read-only queries. All fields are optional: desktop tools still work when they are left blank, and the Kingdee read-only tools will explain what is missing.",
+  "docUrl": "https://codehub.devcloud.cn-north-4.huaweicloud.com/3597785ce915422289445ca448f1eb53/dsh-stiger-SeeAct",
+  "docLabel": "金蝶云星空 WebAPI 接入说明",
+  "docLabel_en": "Kingdee Cloud WebAPI setup",
+  "fields": [
+    {
+      "key": "KD_SERVER_URL",
+      "label": "金蝶服务地址",
+      "label_en": "Kingdee server URL",
+      "type": "text",
+      "required": false,
+      "placeholder": "http://主机/K3Cloud/ 或 https://主机/K3Cloud/",
+      "description": "金蝶云星空 WebAPI 地址，末尾一般是 /K3Cloud/；内网地址也可以，因为连接器跑在本机。"
+    },
+    {
+      "key": "KD_ACCT_ID",
+      "label": "账套 Id",
+      "label_en": "Account set ID",
+      "type": "text",
+      "required": false,
+      "placeholder": "登录界面对应账套的 Id",
+      "description": "金蝶云星空的账套 Id（不是账套名称）。"
+    },
+    {
+      "key": "KD_USERNAME",
+      "label": "用户名",
+      "label_en": "User name",
+      "type": "text",
+      "required": false,
+      "placeholder": "金蝶云星空用户名",
+      "description": "用于只读查询的金蝶用户名（建议用只读权限的集成用户）。"
+    },
+    {
+      "key": "KD_SECRET",
+      "label": "登录口令 / 应用密钥",
+      "label_en": "Password / app secret",
+      "type": "password",
+      "required": false,
+      "placeholder": "账号密码登录填登录口令；应用登录填应用密钥",
+      "description": "账号密码登录时填登录口令；填了应用 Id 时，这里要填与该应用 Id 配对的应用密钥（来自金蝶第三方应用，不是账号登录口令）。写错会报「第三方应用…验证签名失败」。只保存在本机，不会写进日志或回执。"
+    },
+    {
+      "key": "KD_APP_ID",
+      "label": "应用 Id（可选）",
+      "label_en": "App ID (optional)",
+      "type": "text",
+      "required": false,
+      "placeholder": "用金蝶「应用 Id + 应用密钥」登录时填应用 Id",
+      "description": "留空 = 账号密码登录；填了应用 Id 就按「应用 Id + 应用密钥」登录，上面的「登录口令 / 应用密钥」要填与它配对的应用密钥。"
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Knowledge packs",
+    "description": "Twelve scenario-index packs for Kingdee Cloud: bill reference, BOS platform basics and customization, client operations, finance close, manufacturing, supply chain, retail/catering, licensing and system settings, kdpkg, manual illustrations, messaging. Each pack shows up as a scenario index; use kb_scene for a scene's body (scene.md on disk is encrypted). A remote knowledge source can also be configured here: sign in with an account opened by the knowledge-service administrator; the session credential is stored in the DSH credential store, and config keeps only the service URL, account display name and remote-only switch. Remote pack metadata is cached locally, shown beside local packs as kb-<pack> pseudo-skills, and scene bodies are fetched on demand. Turn this off to drop all knowledge-pack pseudo-skills and remote tools from the catalog."
+  }
+}
