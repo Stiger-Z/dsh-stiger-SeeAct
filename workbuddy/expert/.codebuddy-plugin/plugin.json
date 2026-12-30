@@ -1,0 +1,79 @@
+{
+  "name": "kingdee-bos-ops-expert",
+  "version": "1.0.2",
+  "description": "Kingdee Cloud BOS customization (add fields, build forms), on-site troubleshooting of the Windows client, and illustrated operation manual production for Windows local tasks.",
+  "author": {
+    "name": "AI见行",
+    "email": "zhaoxiaohu@wxzxsoft.cn"
+  },
+  "license": "MIT",
+  "keywords": [
+    "Kingdee",
+    "金蝶云星空",
+    "BOS",
+    "操作手册",
+    "Windows"
+  ],
+  "agents": [
+    "./agents/kingdee-ops.md"
+  ],
+  "skills": [
+    "./skills/kingdee-bos-build",
+    "./skills/kingdee-client-ops",
+    "./skills/kingdee-manual-book"
+  ],
+  "expertType": "agent",
+  "agentName": "kingdee-ops",
+  "displayName": {
+    "en": "SeeAct · Kingdee BOS & Client Ops Expert",
+    "zh": "金蝶云星空 BOS 运维专家"
+  },
+  "profession": {
+    "en": "Kingdee BOS & Client Operations Consultant",
+    "zh": "金蝶云星空 BOS 与客户端运维顾问"
+  },
+  "displayDescription": {
+    "en": "Kingdee Cloud BOS and client operations: add fields, build forms, troubleshoot the Windows client, and produce illustrated operation manuals. Windows local tasks only.",
+    "zh": "面向金蝶云星空实施运维：BOS 加字段建单、客户端排障、操作手册出册，仅 Windows 本机。"
+  },
+  "avatar": "avatars/expert.png",
+  "categoryId": "12-IndustryConsultant",
+  "defaultInitPrompt": {
+    "en": "Add a remark field to the sales order form in Kingdee BOS and explain how to verify it",
+    "zh": "给金蝶云星空的销售订单在 BOS 里加一个备注字段，并说明怎么验证"
+  },
+  "plugin": "kingdee-bos-ops-expert",
+  "tags": [
+    {
+      "en": "Kingdee BOS",
+      "zh": "金蝶 BOS"
+    },
+    {
+      "en": "Client Operations",
+      "zh": "客户端运维"
+    },
+    {
+      "en": "Operation Manuals",
+      "zh": "操作手册"
+    }
+  ],
+  "quickPrompts": [
+    {
+      "en": "Add a remark field to the sales order form in Kingdee BOS and explain how to verify it",
+      "zh": "给金蝶云星空的销售订单在 BOS 里加一个备注字段，并说明怎么验证"
+    },
+    {
+      "en": "A required field can't be selected while entering a bill in the Kingdee client — help me troubleshoot",
+      "zh": "金蝶客户端录单时有个必录字段选不到，帮我排查一下"
+    },
+    {
+      "en": "Turn this Kingdee process into an operation manual with screenshots",
+      "zh": "把这个金蝶操作流程写成一份带截图的操作手册"
+    }
+  ],
+  "dependencies": {
+    "connectors": [
+      "seeact-desktop"
+    ]
+  }
+}
